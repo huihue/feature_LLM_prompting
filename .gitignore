@@ -1,0 +1,29 @@
+# Large data directories
+value_add_runs/
+value_add_static/
+value_add_static_walkforward/
+
+# Archive directories
+*_archive/
+02122025_features_old_pdf_archive/
+19112025_features_wrong_returns_archive/
+LLM_features_archive/
+transformers_archive/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.ipynb_checkpoints/
+
+# Large files
+*.zip
+*.tar.gz
+*.parquet
+*.pkl
+*.h5
+*.hdf5
+*.csv
+
+# Notebooks features (large data)
+notebooks_features/

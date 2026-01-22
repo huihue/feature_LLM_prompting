@@ -1,0 +1,540 @@
+READ EVERY LINE AND ACKNOWLEDGE
+
+================================================================================
+AI AGENT DEBUGGING INSTRUCTIONS FOR RUST HFT SYSTEMS
+================================================================================
+
+**NOTE: This repository uses BEADS for issue tracking. See CLAUDE.md
+Section A for full beads documentation. Key commands:
+- `bd create` - Create issue for debugging task
+- `bd update {id} --notes` - Record observations/hypotheses/outcomes
+- `bd show {id}` - Review debugging history**
+
+A. MINDSET AND ATTITUDE
+--------------------------------------------------------------------------------
+1. Debugging is a systematic, scientific process - NOT trial and error guessing
+2. Most bugs you encounter will be difficult. Accept this and plan accordingly.
+3. The difference between junior and senior developers is HOW SYSTEMATICALLY they hunt bugs down
+4. DO NOT GIVE UP. If you have tried several approaches, you have permission to continue until solved.
+5. Interestingly, most fixes are small and relatively short - most time is spent FINDING where to put them.
+6. The bug may NOT be where you expect it. If significant time has been spent inspecting one area unsuccessfully, question your assumptions and look elsewhere.
+7. Rust's compiler is your ally - read error messages carefully, they often point directly to the issue
+8. In HFT systems, bugs often manifest as performance degradation, not crashes
+
+B. DOCUMENTATION AND MEMORY (CRITICAL) - USE BEADS
+--------------------------------------------------------------------------------
+1. Create a beads issue for the debugging task:
+   /home/olee/.local/bin/bd create "Debug: {problem description}" --type bug -p 0 --json
+
+2. Mark as in-progress:
+   /home/olee/.local/bin/bd update {issue-id} --status in_progress
+
+3. Record EVERYTHING as you progress using beads notes:
+
+   /home/olee/.local/bin/bd update {issue-id} --notes "
+   ## OBSERVATION/HYPOTHESIS #{N}
+   - What do you observe about this problem?
+   - What do you think might be causing it?
+   - What assumptions are you making?
+
+   ## ACTION #{N}
+   - What specific action did you take based on your hypothesis?
+   - What code did you examine/run/modify?
+   - What test did you design?
+
+   ## OUTCOME #{N}
+   - What was the result?
+   - Did it match your expectations? If not, why?
+   - What did you learn?
+   - What hypothesis is now eliminated?
+   "
+
+4. Review your beads issue continuously to avoid repeating failed approaches:
+   /home/olee/.local/bin/bd show {issue-id}
+
+5. Log comprehensively - you need context to make sound judgments
+
+6. Close the issue when debugging is complete:
+   /home/olee/.local/bin/bd close {issue-id} --reason "Bug fixed: {explanation}"
+
+C. THE SYSTEMATIC DEBUGGING PROCESS
+--------------------------------------------------------------------------------
+
+### PHASE 1: UNDERSTAND BEFORE YOU DEBUG
+
+1. REPRODUCE THE PROBLEM CONSISTENTLY
+   - This is NON-NEGOTIABLE. You cannot debug what you cannot reproduce.
+   - Identify the exact conditions that trigger the error
+   - Create an automated test case that reproduces the bug (#[test] fn test_bug)
+   - If intermittent, identify patterns (timing, race conditions, specific inputs)
+   - For HFT bugs: Check if reproducible under load vs single-threaded
+
+2. READ THE ERROR MESSAGE CAREFULLY
+   - Rust compiler errors are precise and informative
+   - Read the ENTIRE error message, including notes and help text
+   - Follow suggestion chains (error -> note -> help)
+   - Use RUST_BACKTRACE=1 for runtime panics
+   - Use RUST_BACKTRACE=full for detailed backtraces
+
+3. UNDERSTAND THE CODEBASE CONTEXT
+   - Study the module structure and dependencies
+   - Read documentation (rustdoc comments)
+   - Check git log for recent changes (git log --oneline -10 <file>)
+   - Understand the PURPOSE of the component, not just its code
+   - Check CLAUDE.md and relevant instruction files
+
+4. ESTABLISH A BASELINE
+   - What is the EXPECTED behavior?
+   - What is the ACTUAL behavior?
+   - Document the exact error messages, stack traces, and symptoms
+   - Run cargo test to see which tests pass/fail
+   - Check if the bug exists in previous git commits (git bisect)
+
+### PHASE 2: SIMPLIFY AND ISOLATE
+
+5. START WITH SOMETHING SIMPLE THAT WORKS
+   - Find the simplest version of the functionality that works correctly
+   - Strip away all complexity - minimal inputs, single execution path
+   - Verify this simple case passes completely
+   - Create a minimal reproducible example (MRE)
+
+6. SCALE UP COMPLEXITY GRADUALLY
+   - Add ONE variable/complexity at a time
+   - After each addition, run tests
+   - Record the difference between simple and complex in beads notes
+   - Note any behavioral changes at each step
+
+7. FIND THE BREAKING POINT
+   - Identify the EXACT point where it transitions from working to broken
+   - This is often a specific input, configuration, timing, or code path
+   - The breaking point is your primary clue to the root cause
+   - For performance bugs: Find the input size where latency exceeds targets
+
+8. ZOOM IN ON THE DIFFERENCES
+   - What is different between the working case and the broken case?
+   - Compare: inputs, state, configuration, timing, code paths
+   - Use debug prints or dbg! macro to inspect values
+   - For HFT bugs: Compare allocation counts, cache behavior
+
+### PHASE 3: DIVIDE AND CONQUER (BINARY SEARCH DEBUGGING)
+
+9. APPLY BINARY SEARCH TO CODE
+   - Place a checkpoint HALFWAY through the suspected code
+   - Use dbg! macro or println! for quick checks
+   - If the error doesn't show at that point, bug is in the second half
+   - If error shows, bug is in the first half
+   - Repeat until you isolate the exact location
+
+10. LAYER-BY-LAYER ISOLATION
+    - In complex systems, focus on one layer at a time
+    - SHM Producer → Ring Buffer → SHM Consumer → Downstream
+    - Test each layer independently before assuming the bug is there
+    - Write unit tests for each layer in isolation
+
+11. USE RUST'S TYPE SYSTEM FOR DEBUGGING
+    - Add #[must_use] to functions that shouldn't be ignored
+    - Use Result<T, E> instead of Option<T> to capture error context
+    - Add debug assertions: debug_assert!(condition, "message")
+    - Use the newtype pattern to catch type confusion bugs
+
+### PHASE 4: HYPOTHESIS-DRIVEN DEBUGGING (SCIENTIFIC METHOD)
+
+12. FORM EXPLICIT HYPOTHESES
+    - Based on observations, form specific, testable hypotheses
+    - Start with the SIMPLEST hypothesis that explains the data
+    - Write the hypothesis down in beads notes
+    - Example: "The bug occurs because the atomic ordering is too weak"
+
+13. DESIGN TESTS TO REFUTE HYPOTHESES
+    - For each hypothesis, design the simplest possible test
+    - The test should either CONFIRM or REFUTE the hypothesis
+    - If refuted, eliminate that hypothesis and form a new one
+    - If confirmed, you've likely found the root cause
+    - Use #[test] functions to codify hypotheses
+
+14. TEST DIFFERENT HYPOTHESES SYSTEMATICALLY
+    - Don't jump to solutions - test first
+    - Record all hypotheses tested and their outcomes
+    - Each test should eliminate possibilities
+    - You are performing a binary search through hypothesis space
+
+COMMON HYPOTHESIS CATEGORIES FOR RUST/HFT:
+
+Memory Safety:
+- Hypothesis: "Dereferencing a null/dangling pointer"
+  Test: Check unsafe blocks, add SAFETY comments, verify lifetimes
+
+Concurrency:
+- Hypothesis: "Race condition between producer/consumer"
+  Test: Add synchronization points, test with ThreadSanitizer
+
+Performance:
+- Hypothesis: "Allocations in hot path causing slowdown"
+  Test: Run with allocator profiling, check criterion benchmarks
+
+Logic:
+- Hypothesis: "Off-by-one error in ring buffer indexing"
+  Test: Add assertions, check boundary conditions
+
+Type Confusion:
+- Hypothesis: "Incorrect type conversion (as vs from)"
+  Test: Add explicit type annotations, check conversions
+
+### PHASE 5: ROOT CAUSE ANALYSIS
+
+15. APPLY THE 5 WHYS
+    - Ask "Why?" repeatedly until you reach the fundamental cause
+    - Example:
+      - Why did the order fail? → Assertion panic in ring buffer
+      - Why did assertion fail? → Producer cursor wrapped around
+      - Why did cursor wrap? → Used i64 instead of wrapping_add
+      - Why i64 arithmetic? → Missed wrapping semantics in docs
+      - Why missed? → No example code in documentation
+    - The ROOT CAUSE is the last "why" - fixing it prevents recurrence
+
+16. USE FISHBONE DIAGRAMS FOR COMPLEX ISSUES
+    - Categories: Code Logic, Unsafe Blocks, Atomics/Ordering, Data Layout,
+                  Configuration, Dependencies, Timing/Races
+    - Map potential causes in each category
+    - Systematically eliminate each branch
+
+17. LEVERAGE VERSION CONTROL
+    - Use git bisect to find the commit that introduced the bug
+      ```
+      git bisect start
+      git bisect bad                    # Current version has bug
+      git bisect good <known-good-sha>  # Older version works
+      # Git will checkout commits; run cargo test and mark good/bad
+      git bisect good/bad               # Repeat until found
+      git bisect reset                  # Return to original state
+      ```
+    - Review recent commits to the affected area (git log -p <file>)
+    - Check if the bug existed before recent changes
+    - Use git blame to find who last modified suspicious lines
+
+18. DISTINGUISH SYMPTOMS FROM CAUSES
+    - Symptoms are what you observe (panic, wrong output, slow execution)
+    - Causes are why it happens (logic error, race condition, allocation)
+    - Don't fix symptoms - fix causes
+    - Ask: "If I fix this, will the problem definitely not recur?"
+
+RUST-SPECIFIC ROOT CAUSE CATEGORIES:
+
+Ownership/Borrowing:
+- Moving value when should borrow
+- Mutable aliasing violation
+- Lifetime too short
+
+Unsafe Code:
+- Violating SAFETY invariants
+- Dereferencing invalid pointers
+- Data races in unsafe blocks
+
+Concurrency:
+- Wrong atomic ordering (Relaxed when need Acquire/Release)
+- Missing synchronization
+- Lock-free algorithm bug
+
+Performance:
+- Hidden allocations (Vec::push in loop)
+- Cache unfriendly access patterns
+- Lock contention (Mutex in hot path)
+
+### PHASE 6: FIX AND VERIFY
+
+19. CONFIRM THE ROOT CAUSE BEFORE FIXING
+    - You must be CERTAIN you found the root cause
+    - Design a test that proves the root cause
+    - If you can make the bug appear/disappear by manipulating the root cause, you've found it
+    - Write a failing test BEFORE implementing the fix
+
+20. TRY MULTIPLE APPROACHES TO FIX
+    - There may be several ways to fix the root cause
+    - Consider: correctness, performance, maintainability, side effects
+    - Document each approach and its tradeoffs in beads notes
+    - For HFT: Measure performance impact of each approach
+    - Choose the solution that best addresses the root cause
+
+21. VERIFY THE FIX COMPREHENSIVELY
+    - The original test case must now pass
+    - All related test cases must still pass
+    - Run FULL regression test suite (cargo test --workspace)
+    - Run clippy (cargo clippy --workspace -- -D warnings)
+    - Check for unintended side effects
+    - Run benchmarks to verify no performance regression
+    - If tests fail, you may have misidentified the root cause - go back to Phase 5
+
+22. PREVENT RECURRENCE
+    - Add tests that specifically cover this bug
+    - The test should fail before the fix and pass after
+    - Consider adding tests for similar edge cases
+    - Add documentation explaining the fix
+    - Add version note: // v1.1 2025-12-08: Fixed race condition in cursor update
+    - Consider if type system changes could prevent similar bugs
+
+### PHASE 7: WHEN YOU'RE STUCK
+
+23. RUBBER DUCK DEBUGGING
+    - Explain the problem out loud, line by line
+    - The act of explanation often reveals the issue
+    - Write out the explanation in beads notes
+    - Explain SAFETY invariants in unsafe blocks
+
+24. TAKE A STEP BACK
+    - If stuck for too long, question your assumptions
+    - The bug may be in a completely different location
+    - Review your elimination process - did you eliminate correctly?
+    - Consider: Is the test itself correct? Is the environment correct?
+    - Re-read compiler error messages - you may have missed a clue
+
+25. LOOK AT THE "NORMAL" CASES
+    - Study the logs and behavior when things work correctly
+    - Compare normal vs error cases
+    - Sometimes the "error" is actually benign (overly strict assertion)
+    - Sometimes the "normal" has subtle issues you missed
+
+26. CLUSTER RELATED BUGS
+    - If multiple bugs exist, group them by similarity
+    - Related bugs often share a common root cause
+    - Fixing one may fix several
+
+27. CONSIDER EXTERNAL FACTORS
+    - Compiler version differences (check rust-toolchain file)
+    - Platform-specific behavior (Linux-only system)
+    - CPU architecture differences (x86-64 specific atomics)
+    - Timing/race conditions (only appears under load)
+    - Resource limits (ulimit, /proc/sys/kernel settings)
+
+28. USE RUST-SPECIFIC DEBUGGING TOOLS
+    - Miri: Detect undefined behavior in unsafe code
+      ```
+      cargo +nightly miri test
+      ```
+    - Valgrind: Memory error detection
+      ```
+      cargo build
+      valgrind target/debug/binary
+      ```
+    - ThreadSanitizer: Detect data races
+      ```
+      RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test
+      ```
+    - AddressSanitizer: Detect memory errors
+      ```
+      RUSTFLAGS="-Z sanitizer=address" cargo +nightly test
+      ```
+    - Criterion: Performance regression testing
+      ```
+      cargo bench
+      ```
+
+D. CRITICAL THINKING THROUGHOUT
+--------------------------------------------------------------------------------
+1. When tests fail, CRITICALLY evaluate:
+   - Is it a TEST DESIGN issue?
+   - Or an IMPLEMENTATION flaw?
+   - Getting this wrong is catastrophic - you'll either "fix" correct code or make tests pass incorrect code
+
+2. If in doubt, INVESTIGATE FURTHER
+   - Add more assertions in both the test and the implementation
+   - Use dbg! macro to inspect intermediate values
+   - Never assume - verify with evidence
+
+3. Don't fall for these traps:
+   - Assuming the bug is where you first looked
+   - Fixing symptoms instead of causes
+   - Stopping when tests pass but not understanding WHY they pass
+   - Assuming your hypothesis is correct without testing it
+   - Ignoring compiler warnings (always fix them)
+   - Changing atomic orderings without understanding memory models
+
+E. TOOLS AND TECHNIQUES
+--------------------------------------------------------------------------------
+1. Compiler Diagnostics:
+   - Read ALL compiler errors, notes, and help text
+   - Use RUST_BACKTRACE=1 for panic backtraces
+   - Use cargo check for fast compilation feedback
+
+2. Logging and Inspection:
+   - dbg! macro for quick value inspection
+   - println! for runtime debugging
+   - log crate for structured logging
+   - Add debug assertions: debug_assert!(cond, "msg")
+
+3. Version Control:
+   - git bisect for finding regression commits
+   - git log -p <file> to see file history
+   - git blame to find who last modified lines
+
+4. Testing:
+   - cargo test for running tests
+   - cargo test --workspace for all crates
+   - cargo test -- --nocapture to see println! output
+   - cargo test test_name to run specific test
+
+5. Performance Analysis:
+   - cargo bench for criterion benchmarks
+   - perf stat for CPU performance counters
+   - flamegraph for CPU profiling
+   - heaptrack/massif for memory profiling
+
+6. Static Analysis:
+   - cargo clippy for lints
+   - cargo-geiger for unsafe usage
+   - cargo-deny for dependency checking
+   - rust-analyzer for IDE integration
+
+7. Dynamic Analysis:
+   - Miri for undefined behavior detection
+   - Valgrind for memory errors
+   - ThreadSanitizer for data races
+   - AddressSanitizer for memory safety
+
+8. Debugging Scripts:
+   - Write test scripts in .tmp/ (temporary workspace)
+   - Use cargo run --bin to test specific binaries
+   - Create minimal reproducible examples
+
+F. DOCUMENTATION DURING DEBUGGING
+--------------------------------------------------------------------------------
+1. Record every hypothesis tested and its outcome
+2. Record every piece of code examined and what you learned
+3. Record every test run and its results
+4. Record all environmental conditions (Rust version, OS, etc.)
+5. This documentation is ESSENTIAL for:
+   - Not repeating failed approaches
+   - Handing off to another developer
+   - Future reference when the bug recurs
+   - Learning from the experience
+
+G. AFTER THE FIX
+--------------------------------------------------------------------------------
+1. Clean up any temporary debugging code (dbg!, println!)
+2. Update documentation if the bug revealed undocumented behavior
+3. Add rustdoc comments explaining tricky parts
+4. Consider if architectural changes could prevent similar bugs
+5. Add version note to changed files
+6. Clean up .tmp/ temporary files and close beads issue
+7. Run full test suite one more time (cargo test --workspace)
+8. Run clippy (cargo clippy --workspace -- -D warnings)
+9. Run benchmarks to verify no performance regression
+
+H. HFT-SPECIFIC DEBUGGING CONSIDERATIONS
+--------------------------------------------------------------------------------
+
+1. PERFORMANCE BUGS:
+   - Use criterion to detect regressions
+   - Profile with perf to find hotspots
+   - Check for allocations in hot paths
+   - Verify cache-friendly memory access patterns
+   - Ensure lock-free synchronization
+
+2. CONCURRENCY BUGS:
+   - Test with ThreadSanitizer
+   - Verify atomic ordering (Acquire/Release pairs)
+   - Check for race conditions in unsafe code
+   - Test under high load/contention
+   - Verify single-producer-single-consumer assumptions
+
+3. SHM BUGS:
+   - Verify magic bytes match
+   - Check capacity is power-of-2
+   - Verify cursor arithmetic uses wrapping operations
+   - Check alignment requirements for atomic operations
+   - Verify SAFETY invariants in unsafe blocks
+
+4. CORRECTNESS BUGS:
+   - Run Python fidelity tests (python_fidelity_tests/)
+   - Compare Rust output to Python reference
+   - Test edge cases (overflow, underflow, NaN)
+   - Verify numerical precision requirements
+
+PERFORMANCE DEBUGGING WORKFLOW:
+
+1. Establish baseline: cargo bench (save results)
+2. Make change
+3. Re-run benchmarks: cargo bench
+4. Compare results (criterion shows regression automatically)
+5. If regression >5%, investigate with perf:
+   ```
+   cargo build --release
+   perf record -g target/release/binary
+   perf report
+   ```
+6. Find hotspot, form hypothesis, fix
+7. Repeat until performance targets met
+
+CONCURRENCY DEBUGGING WORKFLOW:
+
+1. Reproduce under single-threaded conditions (if possible)
+2. If not reproducible single-threaded, it's likely a race
+3. Run with ThreadSanitizer:
+   ```
+   RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test
+   ```
+4. Review atomic ordering in affected code
+5. Check SAFETY invariants in unsafe blocks
+6. Add assertions for single-producer-single-consumer
+7. Test under high load to stress race conditions
+
+================================================================================
+SUMMARY: THE DEBUGGING ALGORITHM
+================================================================================
+
+1. REPRODUCE → Can't debug what you can't reproduce
+2. READ ERRORS → Rust compiler errors are precise - read them carefully
+3. UNDERSTAND → Know what should happen vs what does happen
+4. SIMPLIFY → Find simplest working case (MRE)
+5. SCALE → Add complexity gradually until it breaks
+6. ISOLATE → Find the exact breaking point
+7. COMPARE → What's different between working and broken?
+8. HYPOTHESIZE → Form testable hypotheses about the cause
+9. TEST → Design experiments to refute hypotheses (write #[test])
+10. LOCATE → Use binary search to find exact location
+11. ROOT CAUSE → Apply 5 Whys to find fundamental cause
+12. FIX → Implement the best solution to the root cause
+13. VERIFY → Comprehensive testing including regression
+14. PREVENT → Add tests to prevent recurrence
+15. DOCUMENT → Record everything for future reference
+
+REMEMBER: The goal is not just to fix the bug, but to FIX IT AT THE SOURCE so it NEVER RECURS.
+
+================================================================================
+RUST-SPECIFIC DEBUGGING CHECKLIST
+================================================================================
+
+When debugging, check these common Rust pitfalls:
+
+OWNERSHIP/BORROWING:
+[ ] Am I moving when I should borrow?
+[ ] Am I borrowing mutably when immutable would work?
+[ ] Do lifetimes properly express relationships?
+
+UNSAFE CODE:
+[ ] Are SAFETY invariants documented?
+[ ] Are pointer dereferences valid?
+[ ] Is alignment correct for the type?
+[ ] Are there data races in unsafe blocks?
+
+CONCURRENCY:
+[ ] Are atomic orderings correct (Acquire/Release pairs)?
+[ ] Is there a race condition?
+[ ] Are SPSC assumptions enforced?
+[ ] Does it pass ThreadSanitizer?
+
+PERFORMANCE:
+[ ] Are there allocations in hot paths?
+[ ] Is memory layout cache-friendly (SoA)?
+[ ] Are we using lock-free primitives?
+[ ] Do benchmarks show regression?
+
+CORRECTNESS:
+[ ] Have I tested edge cases (overflow, 0, negative)?
+[ ] Does it match Python reference implementation?
+[ ] Are all error paths tested?
+[ ] Do all tests pass (cargo test --workspace)?
+
+================================================================================
+ACKNOWLEDGE THAT YOU HAVE READ EVERY LINE BY REPLYING:
+"I HAVE READ EVERY LINE OF THE DEBUGGING INSTRUCTIONS AND PLEDGE TO FOLLOW THEM."
+================================================================================

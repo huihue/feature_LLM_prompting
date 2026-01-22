@@ -1,0 +1,681 @@
+================================================================================
+FEATURE RESEARCH: ORDERBOOK SLOPE AND SHAPE
+================================================================================
+Theme: Orderbook Slope and Shape (Liquidity Distribution Across Levels)
+Started: 2025-11-29
+Completed: 2025-12-01
+Status: COMPLETE
+
+SUMMARY:
+- 24 papers analyzed
+- 15 UNIQUE uncorrelated feature families identified
+- Each family represents a distinct signal with low correlation to others
+
+THEME DEFINITION:
+- Orderbook SLOPE: Rate at which liquidity changes as price moves from best quotes
+- Orderbook SHAPE: Distribution pattern of quantities across all levels
+- Goal: Features that capture different aspects of liquidity distribution
+
+================================================================================
+PAPERS (24 Total)
+================================================================================
+
+PAPER #1: Order Book Characteristics and the Volume-Volatility Relation
+AUTHORS: Randi Naes, Johannes Atle Skjeltorp
+YEAR: 2006
+URL: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=565323
+CONTRIBUTION: Introduced foundational LOB slope measure
+
+PAPER #2: The Price Impact of Order Book Events
+AUTHORS: Rama Cont, Arseniy Kukanov, Sasha Stoikov
+YEAR: 2014
+URL: https://arxiv.org/abs/1011.6402
+CONTRIBUTION: Order Flow Imbalance (OFI), R²=65% for price changes
+
+PAPER #3: Multi-Level Order-Flow Imbalance in a Limit Order Book
+AUTHORS: Ke Xu, Martin D. Gould, Sam D. Howison
+YEAR: 2019
+URL: https://arxiv.org/abs/1907.06230
+CONTRIBUTION: Multi-level OFI, 65-75% improvement over level-1
+
+PAPER #4: The Micro-Price: A High Frequency Estimator of Future Prices
+AUTHORS: Sasha Stoikov
+YEAR: 2017
+URL: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2970694
+CONTRIBUTION: Microprice formula using imbalance
+
+PAPER #5: Queue Imbalance as a One-Tick-Ahead Price Predictor
+AUTHORS: Martin D. Gould, Julius Bonart
+YEAR: 2016
+URL: https://arxiv.org/abs/1512.03492
+CONTRIBUTION: Queue imbalance predicts tick direction
+
+PAPER #6: Order Book Slope and Price Volatility
+AUTHORS: Huu Nhan Duong, Petko S. Kalev
+YEAR: 2008
+URL: Conference paper, Asian Finance Association
+CONTRIBUTION: Slope predicts volatility in GARCH models
+
+PAPER #7: Market Liquidity and Convexity of Order-Book
+AUTHORS: Kenan Qiao
+YEAR: 2012
+URL: https://arxiv.org/abs/1211.2078
+CONTRIBUTION: Orderbook convexity measure
+
+PAPER #8: Deep Order Flow Imbalance (ABSTRACT ONLY)
+AUTHORS: Petter N. Kolm, Jeremy Turiel, Nicholas Westray
+YEAR: 2023
+URL: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=3900141
+CONTRIBUTION: Deep learning on LOB features
+
+PAPER #9: Investigating LOB Characteristics for Short Term Price Prediction
+AUTHORS: Multiple (arXiv preprint)
+YEAR: 2019
+URL: https://arxiv.org/abs/1901.10534
+CONTRIBUTION: ML feature importance analysis
+
+PAPER #10: Two Price Regimes in Limit Order Books
+AUTHORS: Multiple
+YEAR: 2021
+URL: https://arxiv.org/abs/2106.11691
+CONTRIBUTION: Liquidity cushion vs distant field regimes
+
+PAPER #11: DeepLOB: Deep CNNs for Limit Order Books
+AUTHORS: Zihao Zhang, Stefan Zohren, Stephen Roberts
+YEAR: 2019
+URL: https://arxiv.org/abs/1808.03668
+CONTRIBUTION: CNN captures spatial LOB structure
+
+PAPER #12: Trade Size and Market Depth on Immediate Price Impact
+AUTHORS: Manh Pham, Huu Nhan Duong, Petko S. Kalev
+YEAR: 2020
+URL: Journal of Economic Dynamics and Control, Vol 120
+CONTRIBUTION: Depth indicator for price impact
+
+PAPER #13: Resiliency of the Limit Order Book
+AUTHORS: I. Lo, S. Hall
+YEAR: 2015
+URL: Journal of Economic Dynamics and Control
+CONTRIBUTION: Depth recovery dynamics
+
+PAPER #14: Enhancing Trading Strategies with Order Book Signals
+AUTHORS: Álvaro Cartea, Ryan Francis Donnelly, Sebastian Jaimungal
+YEAR: 2018
+URL: https://papers.ssrn.com/sol3/Papers.cfm?abstract_id=2668277
+CONTRIBUTION: Volume imbalance predicts order direction
+
+PAPER #15: Flow Toxicity and Liquidity (VPIN)
+AUTHORS: David Easley, Marcos Lopez de Prado, Maureen O'Hara
+YEAR: 2012
+URL: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=1695596
+CONTRIBUTION: VPIN metric for informed trading
+
+PAPER #16: High-Frequency Trading Strategies
+AUTHORS: Michael A. Goldstein, Amy Kwan, Richard Philip
+YEAR: 2018
+URL: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2973019
+CONTRIBUTION: HFT uses thick/thin side asymmetry
+
+PAPER #17: Relation between Intraday LOB Depth and Spread
+AUTHORS: Valeria Martinez, Yiuman Tse
+YEAR: 2021
+URL: https://www.mdpi.com/2227-7072/9/4/60
+CONTRIBUTION: Inverse depth-spread relationship
+
+PAPER #18: Price Discovery without Trading
+AUTHORS: Jonathan Brogaard, Terrence Hendershott, Ryan Riordan
+YEAR: 2019
+URL: https://onlinelibrary.wiley.com/doi/abs/10.1111/jofi.12769
+CONTRIBUTION: Limit orders contribute 70%+ of price discovery
+
+PAPER #19: Feature Engineering for Mid-Price Prediction
+AUTHORS: Adamantios Ntakaris et al.
+YEAR: 2019
+URL: https://arxiv.org/abs/1904.05384
+CONTRIBUTION: Attention mechanism for LOB features
+
+PAPER #20: Order Imbalance, Liquidity, and Market Returns
+AUTHORS: Tarun Chordia, Richard Roll, Avanidhar Subrahmanyam
+YEAR: 2002
+URL: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=282759
+CONTRIBUTION: Market-wide imbalance effects
+
+PAPER #21: High-Frequency Trading in a Limit Order Book
+AUTHORS: Marco Avellaneda, Sasha Stoikov
+YEAR: 2008
+URL: https://people.orie.cornell.edu/sfs33/LimitOrderBook.pdf
+CONTRIBUTION: Optimal market-making strategy
+
+PAPER #22: The Informational Content of an Open Limit Order Book
+AUTHORS: Charles Cao, Oliver Hansch, Xiaoxin Wang
+YEAR: 2009
+URL: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=565324
+CONTRIBUTION: Full-depth weighted price, 80% info at level 1
+
+PAPER #23: On the (Market Microstructure) Origins of Return Distribution
+AUTHORS: Tolga Cenesizoglu, Gunnar Grass
+YEAR: 2024
+URL: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4999426
+CONTRIBUTION: LOB convexity affects return moments
+
+PAPER #24: Liquidity Beyond the Inside Spread
+AUTHORS: Craig Pirrong, Martin D. Gould
+YEAR: 2016
+URL: https://www.researchgate.net/publication/228259762
+CONTRIBUTION: Cost of round trip measure
+
+================================================================================
+UNIQUE FEATURE FAMILIES (15 Total)
+================================================================================
+
+Each family represents ONE unique signal. Features within a family are highly
+correlated and should NOT be implemented separately.
+
+================================================================================
+FEATURE FAMILY #1: LEVEL-1 QUEUE IMBALANCE
+================================================================================
+CORRELATION_GROUP: IMBALANCE
+SOURCES: Papers #2, #4, #5, #14, #16, #20
+
+CANONICAL FORMULA:
+  queue_imbalance = (bid_qty_1 - ask_qty_1) / (bid_qty_1 + ask_qty_1)
+
+  Range: [-1, +1]
+  Positive = more bid depth
+  Negative = more ask depth
+
+MERGED FEATURES (all equivalent or highly correlated):
+- depth_imbalance_level1 (Paper #2) - IDENTICAL formula
+- volume_imbalance_signal (Paper #14) - IDENTICAL formula
+- volume_imbalance_level1 (Paper #4) - Linear transform: bid_qty_1/(bid_qty_1+ask_qty_1)
+- thick_side_indicator (Paper #16) - Sign only: sign(bid_qty_1 - ask_qty_1)
+- absolute_imbalance (Paper #20) - Magnitude only: |queue_imbalance|
+- depth_ratio_log (Paper #16) - Log transform: ln(bid_qty_1/ask_qty_1)
+- queue_imbalance_log (Paper #5) - IDENTICAL to depth_ratio_log
+- lagged_imbalance_effect (Paper #20) - Temporal shift of queue_imbalance
+- queue_imbalance_prob_up (Paper #5) - Logistic: 1/(1+exp(-β×imbalance))
+
+WHY MERGED: All these features are mathematical transformations of the same
+underlying signal: the ratio of bid to ask depth at level 1. They will have
+correlation > 0.9 in most cases.
+
+RECOMMENDED IMPLEMENTATION: queue_imbalance (canonical form)
+  - Simple, bounded, interpretable
+  - If volatility prediction needed, also compute absolute_imbalance
+
+EXPECTED_SIGN: Positive correlation with returns
+PREDICTIVE_POWER: HIGH (Paper #5 shows strong statistical significance)
+
+================================================================================
+FEATURE FAMILY #2: LOB SLOPE
+================================================================================
+CORRELATION_GROUP: SLOPE
+SOURCES: Papers #1, #6
+
+CANONICAL FORMULA:
+  For each side, compute cumulative depth at each level:
+  cum_bid_k = bid_qty_1 + bid_qty_2 + ... + bid_qty_k
+  cum_ask_k = ask_qty_1 + ask_qty_2 + ... + ask_qty_k
+
+  Simplified slope (using level 10):
+  midprice = (bid_price_1 + ask_price_1) / 2
+
+  bid_slope = ln(cum_bid_10) / (|bid_price_10 - midprice| / midprice)
+  ask_slope = ln(cum_ask_10) / (|ask_price_10 - midprice| / midprice)
+
+  lob_slope = (bid_slope + ask_slope) / 2
+
+  Where:
+  cum_bid_10 = bid_qty_1 + bid_qty_2 + bid_qty_3 + bid_qty_4 + bid_qty_5
+             + bid_qty_6 + bid_qty_7 + bid_qty_8 + bid_qty_9 + bid_qty_10
+  cum_ask_10 = ask_qty_1 + ask_qty_2 + ask_qty_3 + ask_qty_4 + ask_qty_5
+             + ask_qty_6 + ask_qty_7 + ask_qty_8 + ask_qty_9 + ask_qty_10
+
+MERGED FEATURES:
+- lob_slope_bid (Paper #1) - Bid side only
+- lob_slope_ask (Paper #1) - Ask side only
+- lob_slope_combined (Paper #1) - Average of bid/ask
+- lob_slope_volatility_ratio (Paper #6) - Slope / volatility
+
+WHY MERGED: All measure the rate of depth accumulation across price levels.
+The bid/ask versions are components of the combined measure.
+
+RECOMMENDED IMPLEMENTATION: lob_slope (combined)
+  - If directional signal needed, compute lob_slope_asymmetry separately
+
+EXPECTED_SIGN: Negative correlation with volatility (steep slope = consensus)
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #3: LOB SLOPE ASYMMETRY
+================================================================================
+CORRELATION_GROUP: SLOPE
+SOURCES: Papers #1, #23
+
+CANONICAL FORMULA:
+  slope_asymmetry = bid_slope - ask_slope
+
+  Or ratio form:
+  slope_ratio = bid_slope / ask_slope
+
+  Using the slopes from Family #2.
+
+WHY SEPARATE FROM FAMILY #2: The asymmetry captures DIRECTIONAL information
+(which side is steeper) while the combined slope captures MAGNITUDE. These
+can have low correlation when both sides have similar absolute slopes but
+different asymmetry.
+
+RECOMMENDED IMPLEMENTATION: slope_asymmetry
+EXPECTED_SIGN: Positive correlation with returns (steeper bid = buying pressure)
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #4: ORDER FLOW IMBALANCE (OFI)
+================================================================================
+CORRELATION_GROUP: MULTI_LEVEL_IMBALANCE
+SOURCES: Papers #2, #3, #8, #18
+
+CANONICAL FORMULA:
+  OFI measures CHANGES in orderbook quantities, weighted by price direction.
+
+  For level 1:
+  delta_bid = bid_qty_1(t) - bid_qty_1(t-1)
+  delta_ask = ask_qty_1(t) - ask_qty_1(t-1)
+
+  OFI_1 = delta_bid × I{bid_price_1(t) >= bid_price_1(t-1)}
+        - delta_bid × I{bid_price_1(t) < bid_price_1(t-1)}
+        - delta_ask × I{ask_price_1(t) <= ask_price_1(t-1)}
+        + delta_ask × I{ask_price_1(t) > ask_price_1(t-1)}
+
+  Multi-level weighted:
+  ofi_weighted = sum(k=1 to 10) of [0.5^(k-1) × OFI_k]
+
+  Where I{condition} = 1 if true, 0 otherwise.
+
+MERGED FEATURES:
+- order_flow_imbalance_level1 (Paper #2) - Level 1 only
+- multi_level_ofi_sum (Paper #3) - Sum across levels
+- multi_level_ofi_weighted (Paper #3) - Weighted sum
+- depth_change_imbalance (Paper #8) - Similar concept
+- limit_order_pressure (Paper #18) - Net limit order changes
+
+WHY MERGED: All measure ORDER FLOW (changes in depth) rather than static
+depth. They capture the same underlying signal: directional pressure from
+order activity.
+
+NOTE: This is TANGENTIAL to the theme (measures flow, not static shape).
+However, included due to very high predictive power.
+
+RECOMMENDED IMPLEMENTATION: ofi_weighted (multi-level weighted)
+EXPECTED_SIGN: Positive correlation with returns
+PREDICTIVE_POWER: HIGH (R² = 65% contemporaneous)
+
+================================================================================
+FEATURE FAMILY #5: TOTAL DEPTH
+================================================================================
+CORRELATION_GROUP: DEPTH
+SOURCES: Papers #2, #3, #10, #12
+
+CANONICAL FORMULA:
+  depth_total = sum(k=1 to L) of (bid_qty_k + ask_qty_k)
+
+  With L=10:
+  depth_total = bid_qty_1 + bid_qty_2 + ... + bid_qty_10
+              + ask_qty_1 + ask_qty_2 + ... + ask_qty_10
+
+MERGED FEATURES:
+- depth_at_best (Paper #2) - Level 1 only: bid_qty_1 + ask_qty_1
+- depth_profile_total (Paper #3) - All levels sum
+- liquidity_cushion_depth (Paper #10) - Levels 1-3 only
+
+WHY MERGED: All measure the MAGNITUDE of available liquidity. Level subsets
+are highly correlated with total (correlation typically > 0.8).
+
+RECOMMENDED IMPLEMENTATION: depth_total (all levels)
+  - Optionally log-transform: ln(1 + depth_total) for stability
+
+EXPECTED_SIGN: Negative correlation with volatility (more depth = less impact)
+PREDICTIVE_POWER: HIGH
+
+================================================================================
+FEATURE FAMILY #6: MULTI-LEVEL DEPTH IMBALANCE
+================================================================================
+CORRELATION_GROUP: DEPTH_IMBALANCE
+SOURCES: Papers #3, #22
+
+CANONICAL FORMULA:
+  total_bid = bid_qty_1 + bid_qty_2 + ... + bid_qty_10
+  total_ask = ask_qty_1 + ask_qty_2 + ... + ask_qty_10
+
+  depth_imbalance_multilevel = (total_bid - total_ask) / (total_bid + total_ask)
+
+MERGED FEATURES:
+- depth_imbalance_multilevel (Paper #3) - Quantity-weighted
+- depth_weighted_imbalance_full (Paper #22) - Price×quantity weighted
+
+WHY MERGED: Both measure the asymmetry of depth across multiple levels.
+The price-weighting adds some differentiation but they remain highly correlated.
+
+RECOMMENDED IMPLEMENTATION: depth_imbalance_multilevel (simpler)
+EXPECTED_SIGN: Positive correlation with returns
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #7: SPREAD MEASURES
+================================================================================
+CORRELATION_GROUP: SPREAD
+SOURCES: Papers #9, #11, #21
+
+CANONICAL FORMULA:
+  midprice = (bid_price_1 + ask_price_1) / 2
+  relative_spread = (ask_price_1 - bid_price_1) / midprice
+
+MERGED FEATURES:
+- bid_ask_spread_relative (Paper #9) - Level 1 only
+- price_spread_profile (Paper #11) - Spread at level 10 / spread at level 1
+- effective_spread_multiple_levels (Paper #21) - VWAP-based spread
+
+WHY MERGED: All measure the "width" of the orderbook. Deeper level spreads
+are highly correlated with level 1 spread.
+
+RECOMMENDED IMPLEMENTATION: relative_spread (simple, interpretable)
+EXPECTED_SIGN: Positive correlation with volatility
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #8: DEPTH-WEIGHTED SPREAD
+================================================================================
+CORRELATION_GROUP: SPREAD
+SOURCES: Papers #9, #21
+
+CANONICAL FORMULA:
+  vwap_bid_5 = (bid_price_1×bid_qty_1 + bid_price_2×bid_qty_2 + bid_price_3×bid_qty_3
+              + bid_price_4×bid_qty_4 + bid_price_5×bid_qty_5) /
+              (bid_qty_1 + bid_qty_2 + bid_qty_3 + bid_qty_4 + bid_qty_5)
+
+  vwap_ask_5 = (ask_price_1×ask_qty_1 + ask_price_2×ask_qty_2 + ask_price_3×ask_qty_3
+              + ask_price_4×ask_qty_4 + ask_price_5×ask_qty_5) /
+              (ask_qty_1 + ask_qty_2 + ask_qty_3 + ask_qty_4 + ask_qty_5)
+
+  midprice = (bid_price_1 + ask_price_1) / 2
+  depth_weighted_spread = (vwap_ask_5 - vwap_bid_5) / midprice
+
+MERGED FEATURES:
+- price_range_depth_weighted (Paper #9)
+- effective_spread_multiple_levels (Paper #21)
+
+WHY SEPARATE FROM FAMILY #7: This incorporates DEPTH information into the
+spread calculation, making it potentially uncorrelated with simple spread
+when depth distribution varies.
+
+RECOMMENDED IMPLEMENTATION: depth_weighted_spread
+EXPECTED_SIGN: Positive correlation with volatility/price impact
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #9: SHAPE CONVEXITY
+================================================================================
+CORRELATION_GROUP: SHAPE
+SOURCES: Papers #7, #10, #23
+
+CANONICAL FORMULA:
+  Measures whether depth is concentrated near best (concave) or far (convex).
+
+  near_depth = (bid_qty_1 + bid_qty_2 + bid_qty_3) +
+               (ask_qty_1 + ask_qty_2 + ask_qty_3)
+
+  far_depth = (bid_qty_4 + bid_qty_5 + bid_qty_6 + bid_qty_7 + bid_qty_8
+             + bid_qty_9 + bid_qty_10) +
+             (ask_qty_4 + ask_qty_5 + ask_qty_6 + ask_qty_7 + ask_qty_8
+             + ask_qty_9 + ask_qty_10)
+
+  depth_concentration = near_depth / (near_depth + far_depth)
+
+  Alternative (convexity ratio):
+  lob_convexity_ratio = far_depth / near_depth
+
+MERGED FEATURES:
+- orderbook_convexity (Paper #7) - Second derivative of depth profile
+- depth_concentration_ratio (Paper #7) - Level 1 / total
+- cushion_to_distant_ratio (Paper #10) - Cushion / distant field
+- lob_convexity_ratio (Paper #23) - Slope ratio at different depths
+- distant_field_density (Paper #10) - Far depth / price range
+
+WHY MERGED: All measure the same concept: how depth is DISTRIBUTED between
+near and far levels. The specific boundary (level 3 vs 4) is arbitrary.
+
+RECOMMENDED IMPLEMENTATION: depth_concentration (simpler, bounded [0,1])
+EXPECTED_SIGN: Higher concentration (near) may predict lower volatility
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #10: MICROPRICE ADJUSTMENT
+================================================================================
+CORRELATION_GROUP: IMBALANCE
+SOURCES: Papers #4
+
+CANONICAL FORMULA:
+  I = bid_qty_1 / (bid_qty_1 + ask_qty_1)
+  spread = ask_price_1 - bid_price_1
+  midprice = (bid_price_1 + ask_price_1) / 2
+
+  microprice = midprice + 0.5 × spread × (2 × I - 1)
+
+  microprice_adjustment = microprice - midprice
+                        = 0.5 × spread × (2 × I - 1)
+                        = 0.5 × (ask_price_1 - bid_price_1) ×
+                          (2 × bid_qty_1 / (bid_qty_1 + ask_qty_1) - 1)
+
+WHY SEPARATE FROM FAMILY #1: This COMBINES imbalance with spread. The
+interaction term can have low correlation with pure imbalance when spread
+varies independently.
+
+RECOMMENDED IMPLEMENTATION: microprice_adjustment
+EXPECTED_SIGN: Predicts price direction (positive = toward ask)
+PREDICTIVE_POWER: HIGH (better than midprice for short-term prediction)
+
+================================================================================
+FEATURE FAMILY #11: DEPTH-WEIGHTED IMBALANCE
+================================================================================
+CORRELATION_GROUP: IMBALANCE
+SOURCES: Papers #14
+
+CANONICAL FORMULA:
+  imbalance = (bid_qty_1 - ask_qty_1) / (bid_qty_1 + ask_qty_1)
+  total_depth = bid_qty_1 + ask_qty_1
+
+  depth_weighted_imbalance = imbalance × ln(1 + total_depth)
+
+WHY SEPARATE FROM FAMILY #1: This weights imbalance by depth MAGNITUDE.
+When depth is small, the signal is downweighted. This can diverge from
+pure imbalance when depth varies significantly.
+
+RECOMMENDED IMPLEMENTATION: depth_weighted_imbalance
+EXPECTED_SIGN: Positive correlation with returns
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #12: COST OF ROUND TRIP
+================================================================================
+CORRELATION_GROUP: DEPTH
+SOURCES: Papers #24
+
+CANONICAL FORMULA:
+  For quantity Q = bid_qty_1 (or median trade size):
+
+  BUYING Q: Walk up the ask side
+  buy_cost = 0, remaining = Q
+  For k = 1 to 10:
+    filled = min(remaining, ask_qty_k)
+    buy_cost += filled × ask_price_k
+    remaining -= filled
+    if remaining <= 0: break
+  avg_buy_price = buy_cost / Q
+
+  SELLING Q: Walk down the bid side
+  sell_revenue = 0, remaining = Q
+  For k = 1 to 10:
+    filled = min(remaining, bid_qty_k)
+    sell_revenue += filled × bid_price_k
+    remaining -= filled
+    if remaining <= 0: break
+  avg_sell_price = sell_revenue / Q
+
+  midprice = (bid_price_1 + ask_price_1) / 2
+  cost_of_round_trip = (avg_buy_price - avg_sell_price) / midprice
+
+WHY UNIQUE: This measures actual EXECUTION COST for a given order size,
+considering depth depletion. Different from simple spread or depth measures.
+
+RECOMMENDED IMPLEMENTATION: cost_of_round_trip (with Q = level 1 depth)
+EXPECTED_SIGN: Positive correlation with volatility/price impact
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #13: WEIGHTED PRICE DEVIATION
+================================================================================
+CORRELATION_GROUP: DEPTH
+SOURCES: Papers #22
+
+CANONICAL FORMULA:
+  Full-depth weighted price (center of mass):
+
+  numerator = (bid_qty_1×bid_price_1 + bid_qty_2×bid_price_2 + ... + bid_qty_10×bid_price_10
+             + ask_qty_1×ask_price_1 + ask_qty_2×ask_price_2 + ... + ask_qty_10×ask_price_10)
+
+  denominator = (bid_qty_1 + bid_qty_2 + ... + bid_qty_10
+               + ask_qty_1 + ask_qty_2 + ... + ask_qty_10)
+
+  weighted_price = numerator / denominator
+  midprice = (bid_price_1 + ask_price_1) / 2
+
+  weighted_price_deviation = (weighted_price - midprice) / midprice
+
+WHY UNIQUE: Uses ALL levels with price×quantity weighting. Different from
+simple imbalance which only considers quantities.
+
+RECOMMENDED IMPLEMENTATION: weighted_price_deviation
+EXPECTED_SIGN: Deviation direction may predict price movement
+PREDICTIVE_POWER: HIGH (Paper #22 shows incremental information)
+
+================================================================================
+FEATURE FAMILY #14: DEPTH-SPREAD RATIO
+================================================================================
+CORRELATION_GROUP: DEPTH
+SOURCES: Papers #17, #21
+
+CANONICAL FORMULA:
+  depth = bid_qty_1 + ask_qty_1
+  spread = ask_price_1 - bid_price_1
+
+  depth_spread_ratio = depth / spread
+
+  Or normalized:
+  depth_adjusted_spread = (spread / midprice) / ln(1 + depth)
+
+WHY UNIQUE: Combines depth and spread into a RATIO. When depth increases
+but spread stays constant, this feature changes differently than either
+component alone.
+
+RECOMMENDED IMPLEMENTATION: depth_spread_ratio (or its inverse)
+EXPECTED_SIGN: Higher ratio = more liquid conditions = lower volatility
+PREDICTIVE_POWER: MEDIUM
+
+================================================================================
+FEATURE FAMILY #15: IMBALANCE-SLOPE INTERACTION
+================================================================================
+CORRELATION_GROUP: SLOPE
+SOURCES: Papers #23
+
+CANONICAL FORMULA:
+  level1_imbalance = (bid_qty_1 - ask_qty_1) / (bid_qty_1 + ask_qty_1)
+
+  bid_depth_5 = bid_qty_1 + bid_qty_2 + bid_qty_3 + bid_qty_4 + bid_qty_5
+  ask_depth_5 = ask_qty_1 + ask_qty_2 + ask_qty_3 + ask_qty_4 + ask_qty_5
+
+  bid_price_dist = |bid_price_1 - bid_price_5|
+  ask_price_dist = |ask_price_5 - ask_price_1|
+
+  slope_bid = bid_depth_5 / (bid_price_dist + epsilon)
+  slope_ask = ask_depth_5 / (ask_price_dist + epsilon)
+  slope_ratio = slope_ask / slope_bid
+
+  imbalance_slope_interaction = level1_imbalance × ln(slope_ratio)
+
+WHY UNIQUE: Interaction between two different shape characteristics.
+Captures whether imbalanced books ALSO have asymmetric slopes.
+
+RECOMMENDED IMPLEMENTATION: imbalance_slope_interaction
+EXPECTED_SIGN: Complex (captures joint effects on return moments)
+PREDICTIVE_POWER: MEDIUM (theoretical support from Paper #23)
+
+================================================================================
+SUMMARY: 15 UNIQUE FEATURES TO IMPLEMENT
+================================================================================
+
+| # | Feature Family              | Canonical Feature           | Pred Power |
+|---|-----------------------------|-----------------------------|------------|
+| 1 | Level-1 Queue Imbalance     | queue_imbalance             | HIGH       |
+| 2 | LOB Slope                   | lob_slope                   | MEDIUM     |
+| 3 | LOB Slope Asymmetry         | slope_asymmetry             | MEDIUM     |
+| 4 | Order Flow Imbalance        | ofi_weighted                | HIGH       |
+| 5 | Total Depth                 | depth_total                 | HIGH       |
+| 6 | Multi-Level Depth Imbalance | depth_imbalance_multilevel  | MEDIUM     |
+| 7 | Spread                      | relative_spread             | MEDIUM     |
+| 8 | Depth-Weighted Spread       | depth_weighted_spread       | MEDIUM     |
+| 9 | Shape Convexity             | depth_concentration         | MEDIUM     |
+|10 | Microprice Adjustment       | microprice_adjustment       | HIGH       |
+|11 | Depth-Weighted Imbalance    | depth_weighted_imbalance    | MEDIUM     |
+|12 | Cost of Round Trip          | cost_of_round_trip          | MEDIUM     |
+|13 | Weighted Price Deviation    | weighted_price_deviation    | HIGH       |
+|14 | Depth-Spread Ratio          | depth_spread_ratio          | MEDIUM     |
+|15 | Imbalance-Slope Interaction | imbalance_slope_interaction | MEDIUM     |
+
+================================================================================
+CORRELATION MATRIX EXPECTATIONS
+================================================================================
+
+Features expected to have LOW correlation with each other:
+
+HIGH CORRELATION EXPECTED (avoid using both):
+- queue_imbalance vs depth_imbalance_multilevel (~0.7-0.8)
+- lob_slope vs depth_concentration (~0.5-0.7)
+- relative_spread vs depth_weighted_spread (~0.7-0.8)
+- depth_total vs cost_of_round_trip (inverse, ~-0.6)
+
+LOW CORRELATION EXPECTED (good to use together):
+- queue_imbalance vs lob_slope (~0.1-0.3)
+- ofi_weighted vs depth_concentration (~0.1-0.2)
+- microprice_adjustment vs depth_spread_ratio (~0.2-0.3)
+- slope_asymmetry vs depth_total (~0.1-0.2)
+
+RECOMMENDED MINIMAL SET (5 features with expected low correlation):
+1. queue_imbalance - Level-1 directional signal
+2. lob_slope - Multi-level shape measure
+3. ofi_weighted - Order flow dynamics (if lagged data available)
+4. depth_concentration - Shape convexity
+5. microprice_adjustment - Combines imbalance + spread
+
+================================================================================
+IMPLEMENTATION NOTES
+================================================================================
+
+DATA REQUIREMENTS:
+- Orderbook snapshots: bid_price_1..25, ask_price_1..25, bid_qty_1..25, ask_qty_1..25
+- For OFI features: Need lagged snapshots (t-1)
+- For cost_of_round_trip: Need to choose quantity Q (use bid_qty_1 as default)
+
+COMPUTATIONAL COMPLEXITY:
+- Simple (O(1)): queue_imbalance, relative_spread, depth_total
+- Medium (O(L)): lob_slope, depth_concentration, depth_weighted_spread
+- Complex (O(L)): ofi_weighted (requires price change detection)
+- Complex (O(L) with loop): cost_of_round_trip
+
+NORMALIZATION:
+- All imbalance features bounded [-1, +1] or [0, 1]
+- Slope features may need z-score normalization across time
+- Depth features: use ln(1 + x) transformation for stability
+
+================================================================================
+END OF DOCUMENT
+================================================================================

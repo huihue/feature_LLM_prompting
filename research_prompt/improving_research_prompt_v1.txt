@@ -1,0 +1,40 @@
+What I Will Do
+Receive a theme → Search for academic papers on that theme
+Read and analyze papers → Extract core concepts related to predicting midpoint price returns
+Create features → Derive quantitative features from the papers with formulas
+Document everything → Store in .tmp/FEATURE_RESEARCH/{theme}.txt with the specified format
+Maintain memory → Log findings, thought process, and context as I progress
+How to Improve This Prompt
+1. Specify the number of papers expected
+Without a target, I might stop at 2-3 papers or go overboard with 20+. Add something like:
+"Find at least 5-10 relevant academic papers per theme"
+2. Clarify feature formula notation
+Should formulas use:
+Mathematical notation? (σ(r_t, n))
+Pseudocode? (std(returns, window=n))
+Python-like syntax? (np.std(df['returns'].rolling(n)))
+3. Define what "high linear correlation" means
+Is there a threshold? (e.g., |r| > 0.1 is considered meaningful in finance)
+4. Specify the memory file location
+You mention I should log memory but don't specify where. Add:
+"Store working memory in .tmp/FEATURE_RESEARCH/_memory.txt"
+5. Add constraints on feature complexity
+Should features be:
+Computable in real-time (no future data)?
+Limited to certain lookback windows?
+Avoid requiring external data?
+Ways I Might Deviate (and Fixes)
+Deviation	Why It Happens	Fix
+Hallucinating papers	Web search fails or I get lazy	Add: "Provide URLs or DOIs for all papers cited"
+Vague formulas	Ambiguity in paper descriptions	Add: "Formulas must be implementable with the data provided in DATA AVAILABLE"
+Skipping papers mid-task	Context window fills up	Add: "Complete one paper fully before moving to the next"
+Creating redundant features	Not tracking what's already done	Add: "Before creating a feature, check memory for duplicates"
+Over-engineering features	Academic papers can be complex	Add: "Prioritize simple, interpretable features over complex ones"
+Forgetting the target horizon	Focusing on general features	Add: "Each feature should note which time horizons (1s, 5s, etc.) it's most suited for"
+Suggested Addition
+VERIFICATION CHECKLIST:
+Before finalizing each paper entry, confirm:
+□ Paper URL/DOI is provided
+□ Each feature formula uses only available data columns
+□ Each feature can be computed without lookahead bias
+□ Memory file is updated with progress

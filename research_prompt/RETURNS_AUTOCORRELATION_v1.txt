@@ -1,0 +1,504 @@
+================================================================================
+FEATURE RESEARCH: RETURNS AUTOCORRELATION AT VARIOUS LAGS FOR HFT
+================================================================================
+Date: 2025-11-25
+Theme: Returns Autocorrelation at Various Lags for High-Frequency Trading
+Target: 1s, 5s, 10s, 30s, 60s, 300s, 600s midpoint price returns
+Available Data: Orderbook L1-L25, Trade OHLCV, Buy/Sell trade data
+
+================================================================================
+PAPER 1: ROLL (1984) - A SIMPLE IMPLICIT MEASURE OF THE EFFECTIVE BID-ASK SPREAD
+================================================================================
+
+PAPER NAME: A Simple Implicit Measure of the Effective Bid-Ask Spread in an Efficient Market
+
+PAPER DESCRIPTION:
+Richard Roll's seminal 1984 paper establishes the fundamental relationship between
+bid-ask spreads and return autocorrelation. The paper demonstrates that transaction
+prices bouncing between bid and ask prices creates negative first-order autocorrelation
+in returns. The theoretical autocorrelation coefficient under pure bid-ask bounce is -0.5.
+This paper provides the foundational understanding that negative lag-1 autocorrelation
+is a signature of microstructure effects and mean reversion.
+
+CORE CONCEPT:
+- Transaction prices alternate between bid and ask prices
+- This creates negative first-order autocorrelation in returns
+- The autocorrelation coefficient under pure bid-ask bounce is -0.5
+- Negative autocorrelation indicates mean reversion / reversal tendency
+- The magnitude of negative autocorrelation reflects microstructure friction intensity
+
+FEATURES:
+
+FEATURE_NAME: Return_Autocovariance_Lag1
+DESCRIPTION: First-order autocovariance of returns; negative values indicate mean reversion (bid-ask bounce), the raw covariance captures the strength of serial dependence
+FORMULA: Autocov(1) = Cov(r_t, r_{t-1}) computed over rolling window
+
+FEATURE_NAME: Return_Autocorrelation_Lag1
+DESCRIPTION: First-order autocorrelation of returns (normalized autocovariance); negative values indicate mean reversion, positive values indicate momentum
+FORMULA: AC(1) = Cov(r_t, r_{t-1}) / Var(r_t)
+
+================================================================================
+PAPER 2: LO AND MACKINLAY (1988) - VARIANCE RATIO TEST
+================================================================================
+
+PAPER NAME: Stock Market Prices Do Not Follow Random Walks: Evidence from a Simple Specification Test
+
+PAPER DESCRIPTION:
+Lo and MacKinlay developed the variance ratio test to detect departures from random
+walk behavior in asset prices. The key insight: if returns are uncorrelated (random walk),
+the variance of k-period returns should be exactly k times the variance of 1-period returns.
+Deviations from this ratio indicate autocorrelation in returns. VR > 1 means positive
+autocorrelation (momentum), VR < 1 means negative autocorrelation (mean reversion).
+
+CORE CONCEPT:
+- Under random walk (no autocorrelation): Var(k-period return) = k * Var(1-period return)
+- Variance Ratio VR(k) = Var(k-period returns) / (k * Var(1-period returns))
+- VR(k) > 1 implies positive autocorrelation (momentum/continuation)
+- VR(k) < 1 implies negative autocorrelation (mean reversion/reversal)
+- VR(k) - 1 ≈ 2 * sum of autocorrelations from lag 1 to k-1 (weighted)
+
+FEATURES:
+
+FEATURE_NAME: Variance_Ratio_2
+DESCRIPTION: Variance ratio at lag 2; compares 2-period return variance to 2x the 1-period variance; VR > 1 indicates positive autocorrelation, VR < 1 indicates negative autocorrelation
+FORMULA: VR(2) = Var(r_t + r_{t-1}) / (2 * Var(r_t))
+
+FEATURE_NAME: Variance_Ratio_5
+DESCRIPTION: Variance ratio at lag 5; detects cumulative autocorrelation over 5-period horizon
+FORMULA: VR(5) = Var(sum of 5 consecutive returns) / (5 * Var(r_t))
+
+FEATURE_NAME: Variance_Ratio_10
+DESCRIPTION: Variance ratio at lag 10; detects cumulative autocorrelation over 10-period horizon
+FORMULA: VR(10) = Var(sum of 10 consecutive returns) / (10 * Var(r_t))
+
+FEATURE_NAME: Variance_Ratio_30
+DESCRIPTION: Variance ratio at lag 30; detects cumulative autocorrelation over 30-period horizon
+FORMULA: VR(30) = Var(sum of 30 consecutive returns) / (30 * Var(r_t))
+
+FEATURE_NAME: Variance_Ratio_60
+DESCRIPTION: Variance ratio at lag 60; detects cumulative autocorrelation over 60-period (1 minute) horizon
+FORMULA: VR(60) = Var(sum of 60 consecutive returns) / (60 * Var(r_t))
+
+================================================================================
+PAPER 3: BAULE, SCHLIE, ZHOU (2025) - TERM STRUCTURE OF INTRADAY RETURN AUTOCORRELATIONS
+================================================================================
+
+PAPER NAME: The Term Structure of Intraday Return Autocorrelations
+
+PAPER DESCRIPTION:
+This recent paper analyzes intraday return autocorrelations across a fine grid of
+different horizons using high-frequency U.S. stock data. Key findings: average return
+autocorrelations are mostly negative but depend on return horizon. Return reversals
+are most pronounced at ~15-minute horizons. Sub-minute horizons can show positive
+autocorrelation (continuation) in larger stocks and during market stress. The paper
+establishes that autocorrelation has a "term structure" that varies systematically.
+
+CORE CONCEPT:
+- Autocorrelation structure varies systematically with return horizon
+- Short horizons (sub-minute): can show positive autocorrelation (continuation)
+- Medium horizons (~15 minutes): most negative autocorrelation (reversal)
+- Longer horizons: autocorrelation weakens toward zero
+- The term structure of autocorrelation is itself informative
+
+FEATURES:
+
+FEATURE_NAME: Return_Autocorrelation_Lag1
+DESCRIPTION: Return autocorrelation at 1-second lag, capturing ultra-high frequency serial dependence
+FORMULA: AC(1) = Corr(r_t, r_{t-1}) where r is 1-second midpoint return
+
+FEATURE_NAME: Return_Autocorrelation_Lag5
+DESCRIPTION: Return autocorrelation at 5-second lag
+FORMULA: AC(5) = Corr(r_t, r_{t-5}) where r is 1-second midpoint return
+
+FEATURE_NAME: Return_Autocorrelation_Lag10
+DESCRIPTION: Return autocorrelation at 10-second lag
+FORMULA: AC(10) = Corr(r_t, r_{t-10}) where r is 1-second midpoint return
+
+FEATURE_NAME: Return_Autocorrelation_Lag30
+DESCRIPTION: Return autocorrelation at 30-second lag
+FORMULA: AC(30) = Corr(r_t, r_{t-30}) where r is 1-second midpoint return
+
+FEATURE_NAME: Return_Autocorrelation_Lag60
+DESCRIPTION: Return autocorrelation at 60-second lag (1 minute)
+FORMULA: AC(60) = Corr(r_t, r_{t-60}) where r is 1-second midpoint return
+
+FEATURE_NAME: Cumulative_Autocorrelation
+DESCRIPTION: Sum of autocorrelation coefficients across multiple lags, measuring total serial dependence; more negative = stronger mean reversion
+FORMULA: Cum_AC(n) = sum(AC(k)) for k = 1 to n
+
+FEATURE_NAME: Autocorrelation_Term_Structure_Slope
+DESCRIPTION: Slope of autocorrelation function across lags; negative slope means AC becomes more negative at longer lags (strengthening reversal)
+FORMULA: AC_Slope = linear regression coefficient of AC(k) on k
+
+================================================================================
+PAPER 4: LEWELLEN (2002) - MOMENTUM AND AUTOCORRELATION IN STOCK RETURNS
+================================================================================
+
+PAPER NAME: Momentum and Autocorrelation in Stock Returns
+
+PAPER DESCRIPTION:
+Lewellen investigates the role of autocorrelation in explaining momentum profits.
+Using the Lo and MacKinlay (1990) decomposition, the paper shows that momentum profits
+arise partly from positive autocorrelation in individual stock returns. The paper
+demonstrates that lagged returns contain predictive information due to autocorrelation.
+At short horizons negative AC dominates; at medium horizons positive AC can emerge.
+
+CORE CONCEPT:
+- Lagged returns predict future returns due to autocorrelation
+- Positive autocorrelation: past return same sign as future return (momentum)
+- Negative autocorrelation: past return opposite sign to future return (reversal)
+- Lagged return features directly capture the autocorrelation signal
+
+FEATURES:
+
+FEATURE_NAME: Lagged_Return_1s
+DESCRIPTION: 1-second lagged return; if AC(1) < 0, negative lagged return predicts positive future return (reversal); if AC(1) > 0, same-sign prediction (momentum)
+FORMULA: r_{t-1} = (mid_{t-1} - mid_{t-2}) / mid_{t-2}
+
+FEATURE_NAME: Lagged_Return_5s
+DESCRIPTION: 5-second lagged return as a predictor based on autocorrelation at lag 5
+FORMULA: r_{t-5} = (mid_{t-5} - mid_{t-6}) / mid_{t-6}
+
+FEATURE_NAME: Lagged_Return_10s
+DESCRIPTION: 10-second lagged return as a predictor based on autocorrelation at lag 10
+FORMULA: r_{t-10} = (mid_{t-10} - mid_{t-11}) / mid_{t-11}
+
+FEATURE_NAME: Lagged_Return_30s
+DESCRIPTION: 30-second lagged return as a predictor based on autocorrelation at lag 30
+FORMULA: r_{t-30} = (mid_{t-30} - mid_{t-31}) / mid_{t-31}
+
+FEATURE_NAME: Lagged_Return_60s
+DESCRIPTION: 60-second lagged return as a predictor based on autocorrelation at lag 60
+FORMULA: r_{t-60} = (mid_{t-60} - mid_{t-61}) / mid_{t-61}
+
+FEATURE_NAME: Sum_Lagged_Returns
+DESCRIPTION: Sum of lagged returns over window; combines autocorrelation signals across lags; equivalent to cumulative past return
+FORMULA: Sum_Lag(n) = sum(r_{t-k}) for k = 1 to n
+
+FEATURE_NAME: Weighted_Sum_Lagged_Returns
+DESCRIPTION: Exponentially weighted sum of lagged returns; gives more weight to recent lags where autocorrelation is typically stronger
+FORMULA: WSLR = sum(exp(-lambda * k) * r_{t-k}) for k = 1 to n, where lambda is decay parameter
+
+================================================================================
+PAPER 5: JEGADEESH (1990) - EVIDENCE OF PREDICTABLE BEHAVIOR OF SECURITY RETURNS
+================================================================================
+
+PAPER NAME: Evidence of Predictable Behavior of Security Returns
+
+PAPER DESCRIPTION:
+Jegadeesh documents short-term return reversals in stock returns and proposes that
+this is due to overreaction and subsequent correction. The paper shows that stocks
+with extreme returns in one period tend to reverse in the next period. This establishes
+that negative autocorrelation at short horizons is economically significant and
+exploitable. The reversal effect is strongest at 1-month horizon but exists at shorter scales.
+
+CORE CONCEPT:
+- Short-horizon returns exhibit negative autocorrelation (reversal)
+- Extreme past returns predict opposite-sign future returns
+- The reversal effect captures mean reversion in prices
+- Sign of past return predicts sign of future return (opposite)
+
+FEATURES:
+
+FEATURE_NAME: Past_Return_Sign
+DESCRIPTION: Sign of past return (+1, 0, -1); negative AC implies opposite sign predicts future return direction
+FORMULA: Sign(r_{t-1}) = +1 if r_{t-1} > 0, -1 if r_{t-1} < 0, 0 otherwise
+
+FEATURE_NAME: Past_Return_Magnitude
+DESCRIPTION: Absolute value of past return; larger past returns may have stronger reversal due to overreaction
+FORMULA: |r_{t-1}|
+
+FEATURE_NAME: Signed_Magnitude_Interaction
+DESCRIPTION: Sign times magnitude of past return; captures both direction and intensity of autocorrelation signal
+FORMULA: Sign(r_{t-1}) * |r_{t-1}| = r_{t-1} (equivalent to lagged return)
+
+FEATURE_NAME: Cumulative_Past_Return
+DESCRIPTION: Cumulative return over past n periods; captures persistence/reversal over horizon
+FORMULA: Cum_Ret(n) = (mid_t - mid_{t-n}) / mid_{t-n}
+
+================================================================================
+PAPER 6: CONT (2001) - EMPIRICAL PROPERTIES OF ASSET RETURNS: STYLIZED FACTS
+================================================================================
+
+PAPER NAME: Empirical Properties of Asset Returns: Stylized Facts and Statistical Issues
+
+PAPER DESCRIPTION:
+Rama Cont's widely-cited paper documents stylized facts of financial returns including
+the autocorrelation structure. Key finding: autocorrelations of asset returns are often
+insignificant at daily horizons, but significant at very small intraday time scales
+(~20 minutes) where microstructure effects dominate. This establishes the relevant
+time scales for autocorrelation-based features in HFT.
+
+CORE CONCEPT:
+- Returns are approximately uncorrelated at daily and longer horizons
+- At intraday scales < 20 minutes, significant (negative) autocorrelation exists
+- Autocorrelation decays rapidly with lag
+- The "absence of autocorrelation" at longer horizons is a stylized fact
+- HFT operates in the regime where autocorrelation IS significant
+
+FEATURES:
+
+FEATURE_NAME: Short_Horizon_AC
+DESCRIPTION: Autocorrelation at very short lags (1-10 seconds) where microstructure effects dominate and AC is most significant
+FORMULA: AC_short = mean(AC(k)) for k = 1 to 10
+
+FEATURE_NAME: Medium_Horizon_AC
+DESCRIPTION: Autocorrelation at medium lags (10-60 seconds) where AC may transition from negative to near-zero
+FORMULA: AC_medium = mean(AC(k)) for k = 10 to 60
+
+FEATURE_NAME: AC_Decay_Rate
+DESCRIPTION: Rate at which autocorrelation decays with lag; faster decay means AC only matters at very short horizons
+FORMULA: AC_decay = -slope of log(|AC(k)|) vs log(k)
+
+================================================================================
+PAPER 7: DYNAMIC AUTOCORRELATION OF INTRADAY STOCK RETURNS (2016)
+================================================================================
+
+PAPER NAME: Dynamic Autocorrelation of Intraday Stock Returns
+
+PAPER DESCRIPTION:
+This Finance Research Letters paper documents time-varying patterns in intraday
+return autocorrelation. Key finding: intraday return autocorrelation is 64% more
+negative during afternoons than mornings, and more negative Tuesday-Friday than
+on Mondays. This suggests that the autocorrelation signal strength varies predictably
+through the trading day, which can inform feature construction.
+
+CORE CONCEPT:
+- Autocorrelation varies within the trading day
+- Morning: less negative autocorrelation (more information trading)
+- Afternoon: more negative autocorrelation (more liquidity trading)
+- The magnitude of autocorrelation is itself time-varying
+
+FEATURES:
+
+FEATURE_NAME: Recent_AC_Estimate
+DESCRIPTION: Rolling estimate of recent autocorrelation; captures time-varying AC which may predict future AC pattern
+FORMULA: Recent_AC = Corr(r_t, r_{t-1}) over recent rolling window (e.g., past 5 minutes)
+
+FEATURE_NAME: AC_Change
+DESCRIPTION: Change in autocorrelation estimate; rising (less negative) AC may signal regime change
+FORMULA: AC_Change = Recent_AC(t) - Recent_AC(t-window)
+
+================================================================================
+SUMMARY OF FEATURES DIRECTLY RELATED TO RETURNS AUTOCORRELATION
+================================================================================
+
+CATEGORY 1: DIRECT AUTOCORRELATION MEASURES
+- Return_Autocorrelation_Lag1 (AC at lag 1)
+- Return_Autocorrelation_Lag5 (AC at lag 5)
+- Return_Autocorrelation_Lag10 (AC at lag 10)
+- Return_Autocorrelation_Lag30 (AC at lag 30)
+- Return_Autocorrelation_Lag60 (AC at lag 60)
+- Return_Autocovariance_Lag1 (unnormalized AC)
+
+CATEGORY 2: LAGGED RETURN FEATURES (capture AC signal directly)
+- Lagged_Return_1s
+- Lagged_Return_5s
+- Lagged_Return_10s
+- Lagged_Return_30s
+- Lagged_Return_60s
+- Sum_Lagged_Returns
+- Weighted_Sum_Lagged_Returns
+- Cumulative_Past_Return
+
+CATEGORY 3: VARIANCE RATIO FEATURES (cumulative AC measures)
+- Variance_Ratio_2
+- Variance_Ratio_5
+- Variance_Ratio_10
+- Variance_Ratio_30
+- Variance_Ratio_60
+
+CATEGORY 4: AUTOCORRELATION STRUCTURE FEATURES
+- Cumulative_Autocorrelation
+- Autocorrelation_Term_Structure_Slope
+- Short_Horizon_AC
+- Medium_Horizon_AC
+- AC_Decay_Rate
+- Recent_AC_Estimate
+- AC_Change
+
+================================================================================
+FEATURE IDEAS (HORIZON-AGNOSTIC CONCEPTS)
+================================================================================
+
+1. LAGGED RETURN
+   Concept: Past return at lag k as predictor
+   Expands to: Lagged_Return_1s, _5s, _10s, _30s, _60s
+
+2. RETURN AUTOCORRELATION
+   Concept: Correlation of return with its lagged value
+   Expands to: AC_Lag1, AC_Lag5, AC_Lag10, AC_Lag30, AC_Lag60
+
+3. VARIANCE RATIO
+   Concept: Ratio detecting cumulative autocorrelation
+   Expands to: VR_2, VR_5, VR_10, VR_30, VR_60
+
+4. CUMULATIVE PAST RETURN
+   Concept: Sum of returns over lookback window
+   Expands to: Cum_Ret_5s, _10s, _30s, _60s
+
+5. WEIGHTED LAGGED RETURNS
+   Concept: Exponentially weighted sum of past returns
+   Expands to: WSLR_5s, _10s, _30s, _60s (different window lengths)
+
+6. AUTOCORRELATION TERM STRUCTURE SLOPE
+   Concept: How AC changes across lags
+   Single feature computed over multiple lags
+
+================================================================================
+IMPLEMENTATION NOTES
+================================================================================
+
+1. COMPUTATION:
+   - AC(k) = Cov(r_t, r_{t-k}) / Var(r_t) over rolling window
+   - VR(k) = Var(k-period return) / (k * Var(1-period return))
+   - Use midpoint prices to compute returns (avoid bid-ask bounce contamination)
+
+2. EXPECTED RELATIONSHIPS WITH FUTURE RETURNS:
+   - Negative AC → future return opposite sign to past return (reversal)
+   - Positive AC → future return same sign as past return (momentum)
+   - VR < 1 → mean reversion environment
+   - VR > 1 → momentum environment
+
+3. PRACTICAL NOTES:
+   - At HFT frequencies, AC is typically negative (mean reversion dominates)
+   - Lagged returns with negative AC: negative coefficient expected in regression
+   - Variance ratios typically < 1 at short horizons
+
+================================================================================
+REFERENCES
+================================================================================
+
+1. Roll, R. (1984). "A Simple Implicit Measure of the Effective Bid-Ask Spread
+   in an Efficient Market." Journal of Finance 39(4), 1127-1139.
+
+2. Lo, A.W. and MacKinlay, A.C. (1988). "Stock Market Prices Do Not Follow
+   Random Walks: Evidence from a Simple Specification Test." Review of
+   Financial Studies 1(1), 41-66.
+
+3. Baule, R., Schlie, S., and Zhou, X. (2025). "The Term Structure of Intraday
+   Return Autocorrelations." SSRN Working Paper.
+
+4. Lewellen, J. (2002). "Momentum and Autocorrelation in Stock Returns."
+   Review of Financial Studies 15(2), 533-563.
+
+5. Jegadeesh, N. (1990). "Evidence of Predictable Behavior of Security Returns."
+   Journal of Finance 45(3), 881-898.
+
+6. Cont, R. (2001). "Empirical Properties of Asset Returns: Stylized Facts and
+   Statistical Issues." Quantitative Finance 1(2), 223-236.
+
+7. "Dynamic Autocorrelation of Intraday Stock Returns." (2016).
+   Finance Research Letters.
+
+================================================================================
+END OF RESEARCH DOCUMENT
+================================================================================
+
+I analyzed 10 academic papers on returns autocorrelation at various lags for HFT:
+Paper	Key Contribution
+Roll (1984)	Bid-ask bounce creates negative lag-1 autocorrelation; spread estimation
+Lo & MacKinlay (1988)	Variance ratio tests detect autocorrelation across horizons
+Baule et al. (2025)	Term structure of intraday autocorrelation; 15-min reversals strongest
+Lewellen (2002)	Decomposition of momentum into autocorrelation components
+Jegadeesh & Titman (1993)	Short-term reversal vs medium-term momentum
+Da (2023)	Disentangling microstructure noise from true autocorrelation
+Cont & de Larrard (2013)	Queue imbalance explains negative autocorrelation
+Hasbrouck (2007)	Extended models with trade direction persistence
+Dynamic AC (2016)	Intraday patterns: afternoon 64% more negative than morning
+Cont (2001)	Stylized facts: AC insignificant except <20 min scales
+Feature Categories Extracted
+Basic Autocorrelation: AC at lags 1s, 5s, 10s, 30s, 60s
+Lagged Returns: Direct lagged returns as predictors
+Variance Ratios: VR(2), VR(5), VR(10) for detecting AC patterns
+Spread/Noise Estimation: Roll spread, noise variance, SNR
+Volatility AC: Absolute/squared return autocorrelation
+Conditional Features: Queue imbalance after moves, time-of-day adjustments
+
+The user is asking me to review my research and ensure all the features I extracted are actually related to returns autocorrelation. Let me think carefully about this. Looking at my research file, I included some features that may not be directly about returns autocorrelation:
+Clearly related to returns autocorrelation:
+Return_Autocorrelation_Lag1, 1s, 5s, 10s, 30s, 60s - YES, direct autocorrelation
+Lagged_Return features - YES, these are the inputs to autocorrelation
+Variance_Ratio features - YES, variance ratios detect autocorrelation
+Cumulative_Autocorrelation - YES
+Autocorrelation_Term_Structure_Slope - YES
+Potentially not directly about returns autocorrelation:
+Roll_Spread_Estimate - This is about estimating spread FROM autocorrelation, not a feature to predict returns
+Roll_Implied_Noise_Variance - Same issue, derived from autocorrelation
+MA1_Noise_Coefficient - About noise, not autocorrelation itself
+Signal_to_Noise_Ratio - About noise estimation
+Absolute_Return_Autocorrelation - This is about VOLATILITY autocorrelation, not return autocorrelation
+Squared_Return_Autocorrelation - Same, volatility clustering
+Post_Move_Queue_Imbalance - This is about orderbook queues, not returns autocorrelation
+Queue_Ratio_After_Return - Orderbook feature, not autocorrelation
+Trade_Direction_Autocorrelation - This is about trade direction, not returns
+Time_of_Day_Adjusted_AC - This is adjusting for time of day, related but...
+Momentum signals (from Jegadeesh & Titman) - These are more about momentum strategies than pure autocorrelation
+Spread estimation (that's a different use of autocorrelation)
+Volatility clustering (that's autocorrelation of volatility, not returns)
+Queue-based features (that's orderbook, not returns autocorrelation)
+Trade direction
+I'll refine my feature set to focus strictly on returns autocorrelation. The key is to isolate features that directly measure the serial correlation of returns across different time lags. This means keeping direct autocorrelation measurements, lagged return predictors, and variance ratio tests that capture the core concept of returns exhibiting predictable patterns over time.
+You're right. Let me review carefully. Features that ARE directly about returns autocorrelation:
+Return autocorrelation at various lags (AC_1s, AC_5s, etc.)
+Lagged returns as predictors
+Variance ratio features (detect autocorrelation patterns)
+Cumulative/weighted autocorrelation measures
+Features that are NOT directly returns autocorrelation:
+Roll_Spread_Estimate → uses autocorrelation to estimate spread (reversed purpose)
+Post_Move_Queue_Imbalance → orderbook feature, not returns AC
+Queue_Ratio_After_Return → orderbook feature
+Trade_Direction_Autocorrelation → order flow, not returns
+Absolute/Squared_Return_Autocorrelation → volatility clustering, not directional returns
+MA1_Noise_Coefficient → noise estimation
+Signal_to_Noise_Ratio → noise estimation
+Let me revise the research file to focus strictly on returns autocorrelation:
+Read c:\Users\hui\Desktop\ytp1_feature_research\.tmp\FEATURE_RESEARCH\RETURNS_AUTOCORRELATION.txt
+Now I need to revise this file to remove features that are not directly about returns autocorrelation: Papers/features to REMOVE or heavily modify:
+Paper 1 (Roll): Remove Roll_Spread_Estimate and Roll_Implied_Noise_Variance (these use AC to estimate spread, not AC as a feature)
+Paper 6 (Da): Remove MA1_Noise_Coefficient, Realized_Noise_Variance, Signal_to_Noise_Ratio (noise estimation, not returns AC)
+Paper 7 (Cont & de Larrard): Remove ALL - these are orderbook queue features, not returns AC
+Paper 8 (Hasbrouck): Remove Trade_Direction_Autocorrelation (order flow), Permanent_Impact_Ratio, Transitory_Impact, Effective_Spread_From_Autocov (spread estimation)
+Paper 9: Time_of_Day features might be OK if they're about returns AC patterns
+Paper 10 (Cont): Remove Absolute_Return_Autocorrelation, Squared_Return_Autocorrelation (volatility AC, not returns AC), Long_Memory_Parameter (volatility)
+Papers to KEEP (focused on returns autocorrelation):
+Paper 1: Keep Return_Autocorrelation_Lag1 only
+Paper 2 (Lo & MacKinlay): Keep all variance ratio features (they detect returns AC)
+Paper 3 (Baule et al.): Keep all - directly about returns AC at various lags
+Paper 4 (Lewellen): Keep lagged return features (they capture AC)
+Paper 5 (Jegadeesh & Titman): Keep but these are more about momentum... let me think. The theme is "returns autocorrelation" - momentum is essentially positive autocorrelation, so these are related but need to be framed correctly.
+I'll refine my approach to feature selection, focusing on papers that truly capture returns autocorrelation signals. Momentum strategies and time-of-day variations can provide insights into autocorrelation patterns. I'll carefully evaluate each feature's direct relevance to returns autocorrelation at various lags for high-frequency trading. Key features will include direct autocorrelation coefficients, lagged returns, variance ratios, and summary statistics that reveal the underlying autocorrelation structure. I'll explicitly exclude peripheral features like spread estimation, orderbook characteristics, trade direction patterns, and volatility autocorrelation that don't directly measure returns autocorrelation. The goal is a precise, targeted set of features that capture the core autocorrelation dynamics in high-frequency trading returns.
+
+I've revised the research file to focus strictly on returns autocorrelation features. I removed:
+Roll spread estimation features (uses AC to estimate spread, not AC as a feature)
+Orderbook queue features (Cont & de Larrard paper)
+Trade direction autocorrelation (Hasbrouck)
+Volatility autocorrelation (squared/absolute returns)
+Noise estimation features
+The revised file now contains only features that are directly about returns autocorrelation:
+Direct AC measures at various lags
+Lagged returns (which capture the AC signal)
+Variance ratios (which measure cumulative AC)
+AC structure features (term structure, decay rate)
+Let me update the todo list to mark this complete.
+
+Done. I revised the research file to focus strictly on returns autocorrelation. Removed (not returns autocorrelation):
+Roll spread estimation → uses AC to estimate spread (reversed purpose)
+Cont & de Larrard queue features → orderbook-based, not returns AC
+Hasbrouck trade direction AC → order flow autocorrelation, not returns
+Volatility AC features (|r|, r²) → volatility clustering, not directional returns
+Noise estimation features → auxiliary concept, not AC itself
+Kept (directly returns autocorrelation):
+Category	Features
+Direct AC measures	AC at lags 1, 5, 10, 30, 60 seconds
+Lagged returns	r_{t-k} for various k (captures AC signal)
+Variance ratios	VR(2), VR(5), VR(10), VR(30), VR(60)
+AC structure	Cumulative AC, term structure slope, decay rate
+7 papers now focused on returns autocorrelation:
+Roll (1984) - bid-ask bounce creates negative AC
+Lo & MacKinlay (1988) - variance ratio tests
+Baule et al. (2025) - term structure of intraday AC
+Lewellen (2002) - lagged returns and AC
+Jegadeesh (1990) - short-term reversals
+Cont (2001) - stylized facts of AC
+Dynamic AC (2016) - time-varying AC patterns

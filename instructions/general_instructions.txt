@@ -1,0 +1,3135 @@
+RUST INFRASTRUCTURE REWRITE INSTRUCTIONS - SYSLS HFT SYSTEM
+================================================================================
+Version: 1.0
+Date: 2025-12-03
+Purpose: Guidelines for rewriting the Cython HFT infrastructure into
+         EXTREMELY high-performance Rust code
+
+================================================================================
+CRITICAL WARNING - READ THIS FIRST
+================================================================================
+
+THIS IS AN EXTREMELY PERFORMANCE-SENSITIVE HIGH-FREQUENCY TRADING SYSTEM.
+
+Every microsecond matters. Every allocation matters. Every cache miss matters.
+
+The existing Cython codebase achieves:
+- Order update latency: 1-2 µs
+- Trade processing: 2-3 µs
+- Event publishing: 500 ns
+- Memory per symbol: ~2 MB
+
+The Rust implementation MUST match or exceed these performance targets.
+
+A small bug or performance regression can result in SIGNIFICANT MONETARY LOSSES.
+
+DO NOT take shortcuts. DO NOT sacrifice correctness for speed. DO NOT guess.
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+PART I   - CORE PHILOSOPHY
+PART II  - TEST-DRIVEN DEVELOPMENT WORKFLOW (MANDATORY)
+PART III - RUST-SPECIFIC PERFORMANCE GUIDELINES
+PART IV  - ARCHITECTURE PATTERNS (FROM CYTHON)
+PART V   - DATA STRUCTURES AND ALGORITHMS
+PART VI  - NAMING CONVENTIONS
+PART VII - CODE QUALITY STANDARDS
+PART VIII - TESTING REQUIREMENTS
+PART IX  - COMMON PATTERNS AND IDIOMS
+PART X   - ANTI-PATTERNS TO AVOID
+PART XI  - CHECKLIST FOR EACH REWRITE
+PART XII - SHM PROCESS ARCHITECTURE: PYTHON TO RUST CONVERSION
+PART XIII - CACHE-LINE ALIGNMENT AND HUGE PAGES
+
+================================================================================
+PART I - CORE PHILOSOPHY
+================================================================================
+
+1.1 THE REWRITE MISSION
+-----------------------
+
+We are rewriting a production HFT system from Cython to Rust. The goals are:
+
+1. **Correctness First**: The Rust code must produce IDENTICAL outputs to Cython
+2. **Performance Parity**: Match or exceed existing latency/throughput targets
+3. **Memory Safety**: Leverage Rust's guarantees without sacrificing performance
+4. **Maintainability**: Clean, idiomatic Rust that future developers can extend
+
+1.2 SOURCE OF TRUTH
+-------------------
+
+The existing Python/Cython implementation IS THE SOURCE OF TRUTH.
+
+- The Python files define WHAT the code should do
+- The Python tests define HOW correctness is verified
+- When in doubt, the Python behavior is correct
+
+NEVER assume the Python code is wrong. If behavior differs, the Rust code is wrong.
+
+1.3 PERFORMANCE IS NON-NEGOTIABLE
+---------------------------------
+
+This is a HIGH-FREQUENCY TRADING system. Performance requirements:
+
+| Metric                  | Target            | Hard Limit        |
+|-------------------------|-------------------|-------------------|
+| Order update latency    | < 1 µs            | < 2 µs            |
+| Trade processing        | < 2 µs            | < 3 µs            |
+| Event publishing        | < 500 ns          | < 1 µs            |
+| Ring buffer operations  | < 100 ns          | < 200 ns          |
+| Memory allocations      | ZERO in hot path  | ZERO in hot path  |
+| Lock contention         | ZERO              | ZERO              |
+
+If your Rust code cannot meet these targets, you have failed.
+
+1.4 KEY PRINCIPLES
+------------------
+
+1. Code is read 10x more than it is written - optimize for the reader
+2. Less code is better than more code, but clarity trumps brevity
+3. The best code documents itself through structure and naming
+4. Performance matters - think algorithmically before typing
+5. Consistency enables velocity - make the codebase feel like one author wrote it
+6. Improvement is continuous - every touch should leave code better
+7. Never recompute what you can update incrementally
+8. Zero-copy everywhere possible
+9. Cache-friendly memory layouts are mandatory
+
+================================================================================
+PART II - TEST-DRIVEN DEVELOPMENT WORKFLOW (MANDATORY)
+================================================================================
+
+This section describes the MANDATORY workflow for rewriting any Python/Cython
+code into Rust. You MUST follow these steps IN ORDER. No exceptions.
+
+2.1 THE 10-STEP WORKFLOW
+------------------------
+
+STEP 1: READ THE PYTHON FILES
+-----------------------------
+Before writing ANY Rust code, thoroughly read the Python/Cython implementation.
+
+- Understand WHAT the code does
+- Understand WHY it does it that way
+- Identify all edge cases handled
+- Note all performance optimizations
+- Document assumptions made in the code
+
+ASSUME THE PYTHON CODE IS CORRECT. If something looks wrong, it probably isn't.
+
+
+STEP 2: READ ALL PYTHON TESTS
+-----------------------------
+Read EVERY test file that accompanies the Python code.
+
+- Understand what behaviors are being tested
+- Identify the test fixtures and mocks used
+- Note the edge cases covered
+- Document the test organization structure
+
+The tests reveal the CONTRACT the code must fulfill.
+
+
+STEP 3: DEFINE EQUIVALENT RUST TESTS
+------------------------------------
+Before writing implementation, create comprehensive Rust tests.
+
+Requirements:
+- Port ALL existing Python tests to Rust
+- EXTEND test coverage for Rust-specific concerns:
+  - Memory safety edge cases
+  - Thread safety verification
+  - Panic safety
+  - Drop semantics
+  - Lifetime edge cases
+  - Send/Sync verification for concurrent types
+- Think deeply about what coverage is MISSING in Python tests
+- Add tests for corner cases Python doesn't naturally expose
+
+The Rust test suite should be MORE comprehensive than the Python suite.
+
+
+STEP 4: VERIFY TEST INFRASTRUCTURE
+----------------------------------
+Before implementation, verify your test infrastructure works:
+
+- All test files compile
+- Test framework is properly configured
+- Mock/fixture patterns are established
+- Tests fail for the right reasons (not found, not implemented)
+
+
+STEP 5: IMPLEMENT THE RUST CODE
+-------------------------------
+Now, and ONLY now, write the Rust implementation.
+
+Guidelines:
+- Write the most correct implementation first
+- Optimize AFTER correctness is verified
+- Follow all patterns in PART III-X below
+- Profile before micro-optimizing
+- Keep the Python implementation open for reference
+
+
+STEP 6: RUN ALL TESTS - ITERATE UNTIL ALL PASS
+----------------------------------------------
+Run the comprehensive test suite.
+
+CRITICAL: ALL tests must PASS. Not some. Not most. ALL.
+
+- FAIL = Bug in implementation. FIX IT.
+- SKIP = Bug exists. NEVER allow skipped tests.
+- PASS = Test ran successfully.
+
+If tests fail:
+1. Read the failure message carefully
+2. Understand WHY it failed
+3. Fix the implementation (not the test)
+4. Re-run ALL tests
+5. Repeat until ALL tests pass
+
+DO NOT proceed to Step 7 until ALL tests pass.
+
+
+STEP 7: CREATE RUNNER SCRIPT
+----------------------------
+Create a real-world runner script that exercises the Rust implementation.
+
+Purpose:
+- Verify the code actually runs in production-like conditions
+- Catch integration issues not covered by unit tests
+- Validate performance under realistic load
+- Test interaction with external systems (exchange APIs, SHM, etc.)
+
+Example: If implementing Aster orderbook, create a runner that:
+- Connects to the actual Aster exchange (or mock server)
+- Processes real orderbook updates
+- Verifies data integrity
+- Measures actual latency
+
+
+STEP 8: VERIFY RUNNER BEHAVIOR
+------------------------------
+Run the runner script and verify:
+
+- It starts without errors
+- It processes data correctly
+- Output matches expected format
+- Performance meets targets
+- No memory leaks or resource exhaustion
+- Graceful shutdown works
+
+Often, tests pass but runners fail due to:
+- Missing environment setup
+- Incorrect configuration
+- Race conditions under real concurrency
+- Resource cleanup issues
+
+
+STEP 9: VERIFY PYTHON-RUST OUTPUT EQUIVALENCE (CRITICAL)
+---------------------------------------------------------
+BEFORE marking any rewrite complete, you MUST verify that the Rust code
+produces IDENTICAL output to the Python code for the same inputs.
+
+This is NON-NEGOTIABLE. The Python implementation IS THE SOURCE OF TRUTH.
+
+**Verification Process:**
+
+1. **Identify Test Vectors**: Use the same input data for both implementations
+   - Extract test data from Python test fixtures
+   - Use recorded production data if available
+   - Generate synthetic data covering edge cases
+
+2. **Run Python Implementation**: Execute the Python code with test vectors
+   - Capture ALL outputs (return values, SHM writes, side effects)
+   - Record with sufficient precision (full floating point)
+   - Save to file for comparison
+
+3. **Run Rust Implementation**: Execute the Rust code with IDENTICAL inputs
+   - Same test vectors, same order, same conditions
+   - Capture outputs in same format as Python
+
+4. **Compare Outputs**: Verify outputs match within acceptable tolerance
+   - Floating point: |rust - python| < 1e-10 (or domain-appropriate epsilon)
+   - Integers: EXACT match
+   - Sequences: Same length, same order, same values
+   - Timestamps: EXACT match
+
+5. **Document Any Differences**: If outputs differ, investigate and document:
+   - Is it a bug in Rust implementation? FIX IT.
+   - Is it floating-point precision difference? Document the epsilon.
+   - Is it a timing/race condition? Make it deterministic.
+
+**Example Verification Script:**
+
+```rust
+#[cfg(test)]
+mod python_equivalence_tests {
+    use super::*;
+
+    /// Test vectors extracted from Python test suite
+    const PYTHON_INPUTS: &[(f64, f64, i64)] = &[
+        (100.0, 10.0, 1000),
+        (101.0, 20.0, 2000),
+        (99.5, 15.0, 3000),
+    ];
+
+    /// Expected outputs from Python (captured from actual Python run)
+    const PYTHON_OUTPUTS: &[f64] = &[
+        100.0,       // After first trade
+        100.666667,  // After second trade
+        100.233333,  // After third trade
+    ];
+
+    #[test]
+    fn test_vwap_matches_python_exactly() {
+        let mut vwap = VwapCalculator::new();
+
+        for (i, (price, qty, _ts)) in PYTHON_INPUTS.iter().enumerate() {
+            vwap.add(*price, *qty);
+            let rust_output = vwap.get();
+            let python_output = PYTHON_OUTPUTS[i];
+
+            assert!(
+                (rust_output - python_output).abs() < 1e-6,
+                "Mismatch at step {}: Rust={}, Python={}",
+                i, rust_output, python_output
+            );
+        }
+    }
+}
+```
+
+**For SHM-based Nodes:**
+
+Create a comparison harness that:
+1. Runs Python producer → writes to SHM A
+2. Runs Rust producer → writes to SHM B (with same inputs)
+3. Compares SHM A and SHM B byte-by-byte (excluding timestamps if non-deterministic)
+
+
+STEP 10: MARK COMPLETE
+----------------------
+The Rust rewrite for this module is ONLY complete when:
+
+[x] All Python code has been read and understood
+[x] All Python tests have been read and understood
+[x] Comprehensive Rust tests exist (MORE than Python tests)
+[x] All Rust tests PASS (zero skip, zero fail)
+[x] Runner script exists and executes correctly
+[x] Performance targets are met
+[x] Code follows all guidelines in this document
+[x] Python-Rust output equivalence VERIFIED (Step 9)
+
+If ANY checkbox is not checked, the rewrite is NOT complete.
+
+
+2.2 WORKFLOW DIAGRAM
+--------------------
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                      TEST-DRIVEN RUST REWRITE WORKFLOW                      │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌─────────────┐                                                            │
+│  │ STEP 1      │ Read Python/Cython implementation files                    │
+│  │ READ CODE   │ Understand: WHAT, WHY, edge cases, optimizations           │
+│  └──────┬──────┘                                                            │
+│         │                                                                   │
+│         v                                                                   │
+│  ┌─────────────┐                                                            │
+│  │ STEP 2      │ Read ALL Python test files                                 │
+│  │ READ TESTS  │ Understand: behaviors, fixtures, edge cases                │
+│  └──────┬──────┘                                                            │
+│         │                                                                   │
+│         v                                                                   │
+│  ┌─────────────┐                                                            │
+│  │ STEP 3      │ Create comprehensive Rust tests                            │
+│  │ WRITE TESTS │ Port Python tests + add Rust-specific coverage             │
+│  └──────┬──────┘                                                            │
+│         │                                                                   │
+│         v                                                                   │
+│  ┌─────────────┐                                                            │
+│  │ STEP 4      │ Verify test infrastructure compiles                        │
+│  │ VERIFY      │ Tests fail for right reasons (not implemented yet)         │
+│  └──────┬──────┘                                                            │
+│         │                                                                   │
+│         v                                                                   │
+│  ┌─────────────┐                                                            │
+│  │ STEP 5      │ Write Rust implementation                                  │
+│  │ IMPLEMENT   │ Correctness first, then optimize                           │
+│  └──────┬──────┘                                                            │
+│         │                                                                   │
+│         v                                                                   │
+│  ┌─────────────┐     ┌──────────────┐                                       │
+│  │ STEP 6      │     │ Tests fail?  │──YES──> Fix implementation            │
+│  │ RUN TESTS   │────>│              │         │                             │
+│  └─────────────┘     └──────┬───────┘         │                             │
+│         ^                   │                  │                             │
+│         │                   NO (ALL PASS)      │                             │
+│         │                   │                  │                             │
+│         └───────────────────┼──────────────────┘                             │
+│                             │                                               │
+│                             v                                               │
+│  ┌─────────────┐                                                            │
+│  │ STEP 7      │ Create runner script for real-world execution              │
+│  │ RUNNER      │ Test production-like conditions                            │
+│  └──────┬──────┘                                                            │
+│         │                                                                   │
+│         v                                                                   │
+│  ┌─────────────┐     ┌──────────────┐                                       │
+│  │ STEP 8      │     │ Runner OK?   │──NO───> Debug and fix                 │
+│  │ VERIFY RUN  │────>│              │         │                             │
+│  └─────────────┘     └──────┬───────┘         │                             │
+│         ^                   │                  │                             │
+│         │                   YES                │                             │
+│         │                   │                  │                             │
+│         └───────────────────┼──────────────────┘                             │
+│                             │                                               │
+│                             v                                               │
+│  ┌─────────────┐     ┌──────────────┐                                       │
+│  │ STEP 9      │     │ Match Python?│──NO───> Fix Rust implementation       │
+│  │ PY=RUST?    │────>│              │         │                             │
+│  └─────────────┘     └──────┬───────┘         │                             │
+│         ^                   │                  │                             │
+│         │                   YES                │                             │
+│         │                   │                  │                             │
+│         └───────────────────┼──────────────────┘                             │
+│                             │                                               │
+│                             v                                               │
+│  ┌─────────────┐                                                            │
+│  │ STEP 10     │ Module rewrite COMPLETE                                    │
+│  │ COMPLETE    │ All checkboxes verified                                    │
+│  └─────────────┘                                                            │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+2.3 COMMON MISTAKES TO AVOID
+----------------------------
+
+MISTAKE 1: Starting implementation before reading Python code
+CONSEQUENCE: You'll miss edge cases and produce incorrect behavior
+
+MISTAKE 2: Writing implementation before writing tests
+CONSEQUENCE: You'll write tests that pass your implementation, not tests
+            that verify correctness
+
+MISTAKE 3: Proceeding with failing tests
+CONSEQUENCE: Bugs accumulate and become harder to fix
+
+MISTAKE 4: Skipping the runner script
+CONSEQUENCE: Tests pass but real execution fails
+
+MISTAKE 5: Assuming tests passing means code is correct
+CONSEQUENCE: Hidden bugs in untested paths
+
+MISTAKE 6: Not extending Python tests with Rust-specific coverage
+CONSEQUENCE: Rust-specific bugs (memory safety, lifetimes) go undetected
+
+
+================================================================================
+PART III - RUST-SPECIFIC PERFORMANCE GUIDELINES
+================================================================================
+
+3.1 ZERO-ALLOCATION HOT PATHS
+-----------------------------
+
+In HFT, memory allocation is the enemy. Hot paths MUST NOT allocate.
+
+GOOD:
+```rust
+// Pre-allocated buffer, reused across calls
+struct OrderProcessor {
+    buffer: Vec<u8>,  // Allocated once at startup
+}
+
+impl OrderProcessor {
+    fn process(&mut self, data: &[u8]) {
+        self.buffer.clear();  // Reuse, don't reallocate
+        self.buffer.extend_from_slice(data);
+        // ...
+    }
+}
+```
+
+BAD:
+```rust
+fn process(data: &[u8]) {
+    let buffer = Vec::from(data);  // ALLOCATION IN HOT PATH
+    // ...
+}
+```
+
+Use these tools:
+- `Vec::with_capacity()` for pre-allocation
+- `arrayvec::ArrayVec` for stack-allocated vectors
+- `smallvec::SmallVec` for small-size optimization
+- Custom arena allocators for complex structures
+
+
+3.2 CACHE-FRIENDLY MEMORY LAYOUTS
+---------------------------------
+
+Structure-of-Arrays (SoA) over Array-of-Structures (AoS):
+
+BAD (AoS - cache unfriendly):
+```rust
+struct Trade {
+    price: f64,
+    quantity: f64,
+    timestamp: i64,
+    side: u8,
+}
+let trades: Vec<Trade>;  // Fields interleaved in memory
+```
+
+GOOD (SoA - cache friendly):
+```rust
+struct Trades {
+    prices: Vec<f64>,      // Contiguous prices
+    quantities: Vec<f64>,  // Contiguous quantities
+    timestamps: Vec<i64>,  // Contiguous timestamps
+    sides: Vec<u8>,        // Contiguous sides
+    len: usize,
+}
+```
+
+Why: When iterating over just prices, you want prices contiguous in cache.
+
+
+3.3 LOCK-FREE DATA STRUCTURES
+-----------------------------
+
+Use atomics instead of locks for single-producer-single-consumer patterns:
+
+```rust
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+struct RingBuffer {
+    producer_cursor: AtomicI64,
+    consumer_cursor: AtomicI64,
+    data: Box<[u8]>,
+    capacity: u64,
+    mask: u64,  // capacity - 1, for power-of-2 capacities
+}
+
+impl RingBuffer {
+    fn publish(&self, slot: i64) {
+        self.producer_cursor.store(slot, Ordering::Release);
+    }
+
+    fn read_producer_cursor(&self) -> i64 {
+        self.producer_cursor.load(Ordering::Acquire)
+    }
+}
+```
+
+Memory ordering guidelines:
+- `Ordering::Relaxed` - No synchronization, use for statistics/counters
+- `Ordering::Acquire` - Use for reading cursors that guard data
+- `Ordering::Release` - Use for publishing data
+- `Ordering::SeqCst` - Avoid unless absolutely necessary (expensive)
+
+
+3.4 SIMD AND VECTORIZATION
+--------------------------
+
+Use SIMD for batch operations on arrays:
+
+```rust
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
+
+// Example: Fast price comparison
+#[target_feature(enable = "avx2")]
+unsafe fn compare_prices_avx2(prices: &[f64], threshold: f64) -> Vec<bool> {
+    let threshold_vec = _mm256_set1_pd(threshold);
+    // ... AVX2 implementation
+}
+```
+
+Or use the `packed_simd` / `std::simd` (nightly) crates.
+
+
+3.5 INLINE AND OPTIMIZATION HINTS
+---------------------------------
+
+```rust
+// Force inlining for hot functions
+#[inline(always)]
+fn hot_function() { ... }
+
+// Prevent inlining for cold paths
+#[inline(never)]
+#[cold]
+fn error_handler() { ... }
+
+// Hint for unlikely branches
+if unlikely(error_occurred) {
+    handle_error();
+}
+```
+
+Use `#[inline(always)]` sparingly - profile first.
+
+
+3.6 UNSAFE CODE GUIDELINES
+--------------------------
+
+Unsafe code is acceptable for performance when:
+1. Safe Rust cannot achieve required performance
+2. The unsafe block is small and well-documented
+3. Safety invariants are clearly documented
+4. Thorough testing validates the unsafe code
+
+```rust
+/// SAFETY: Caller must ensure:
+/// - `ptr` is valid and properly aligned
+/// - `len` does not exceed the allocation
+/// - No other references to the data exist
+#[inline(always)]
+unsafe fn fast_copy(dst: *mut u8, src: *const u8, len: usize) {
+    std::ptr::copy_nonoverlapping(src, dst, len);
+}
+```
+
+ALWAYS document safety requirements.
+
+
+3.7 MEMORY ALIGNMENT
+--------------------
+
+Ensure proper alignment for atomic operations and SIMD:
+
+```rust
+#[repr(C, align(64))]  // Cache-line aligned
+struct CacheLineAligned {
+    data: [u8; 64],
+}
+
+#[repr(C, align(32))]  // AVX aligned
+struct AvxAligned {
+    values: [f64; 4],
+}
+```
+
+Use `#[repr(C)]` for FFI compatibility and predictable layout.
+
+
+3.8 BENCHMARKING
+----------------
+
+Use `criterion` for reliable benchmarks:
+
+```rust
+use criterion::{criterion_group, criterion_main, Criterion, black_box};
+
+fn benchmark_orderbook_update(c: &mut Criterion) {
+    let mut orderbook = OrderBook::new();
+
+    c.bench_function("orderbook_update", |b| {
+        b.iter(|| {
+            black_box(orderbook.update(
+                black_box(100.0),  // price
+                black_box(10.0),   // quantity
+            ))
+        })
+    });
+}
+```
+
+ALWAYS benchmark against Python/Cython baseline.
+
+
+================================================================================
+PART IV - ARCHITECTURE PATTERNS (FROM CYTHON)
+================================================================================
+
+4.1 SHARED MEMORY (SHM) ARCHITECTURE
+------------------------------------
+
+The system uses a Directed Acyclic Graph (DAG) of SHM-connected nodes:
+
+```
+Exchange → Data ETL → Aggregators → Strategies → Execution → Exchange
+              ↓            ↓             ↓            ↓
+         SHM Rings    SHM Rings     SHM Rings    SHM Feeds
+              ↓            ↓             ↓            ↓
+          Database    Database      Database     Database
+```
+
+Each node is a separate process communicating via lock-free SHM ring buffers.
+
+
+4.2 PRODUCER/CONSUMER PATTERN
+-----------------------------
+
+Every SHM node MUST implement:
+
+```rust
+pub struct XxxProducer {
+    shm: SharedMemory,
+    header: *mut XxxHeader,
+    // ... array pointers
+}
+
+impl XxxProducer {
+    /// Factory method - creates SHM region
+    pub fn create(name: &str, capacity: u64, ...) -> Result<Self, Error>;
+
+    /// Publish data to ring buffer
+    pub fn publish(&mut self, symbol: &str, ...) -> u64;
+
+    /// Clean up SHM region
+    pub fn unlink(self);
+}
+
+pub struct XxxConsumer {
+    shm: SharedMemory,
+    header: *const XxxHeader,
+    slot_id: i32,
+    // ... array views
+}
+
+impl XxxConsumer {
+    /// Factory method - attaches to existing SHM
+    pub fn attach(name: &str, slot_id: Option<i32>) -> Result<Self, Error>;
+
+    /// Get new data since last call, advance cursor
+    pub fn get(&mut self, symbol: &str) -> ConsumerResult;
+
+    /// View data without advancing cursor
+    pub fn peek(&self, symbol: &str) -> ConsumerResult;
+
+    /// Detach from SHM
+    pub fn detach(self);
+}
+```
+
+
+4.3 PATTERN A: INTERNAL PULL (MANDATORY)
+----------------------------------------
+
+ALL streaming nodes MUST use Pattern A (Internal Pull) architecture.
+
+Pattern A: Producer OWNS upstream consumers and PULLS data internally.
+
+```rust
+pub struct PatternAProducer {
+    upstream_consumers: HashMap<String, UpstreamConsumer>,
+    // ...
+}
+
+impl PatternAProducer {
+    pub fn create(
+        name: &str,
+        symbols: &[String],
+        upstream_pattern: &str,  // e.g., "ohlc_{symbol}"
+        ...
+    ) -> Result<Self, Error> {
+        let mut producer = Self::new();
+        producer.attach_to_upstreams(symbols, upstream_pattern)?;
+        Ok(producer)
+    }
+
+    /// Poll all upstreams - NO PARAMETERS
+    pub fn poll(&mut self, only_poll_ready_symbols: bool) {
+        for (symbol, consumer) in &mut self.upstream_consumers {
+            let result = consumer.get(symbol);
+
+            // Internal is_ready check
+            if only_poll_ready_symbols && !result.is_ready {
+                continue;
+            }
+
+            self.process(symbol, &result);
+        }
+    }
+}
+```
+
+Pattern B (External Push) is FORBIDDEN. Do not implement it.
+
+
+4.4 SHM HEADER STRUCTURE
+------------------------
+
+All SHM regions MUST start with a standardized header:
+
+```rust
+#[repr(C)]
+pub struct SharedHeader {
+    // IDENTIFICATION (offset 0-16)
+    magic: [u8; 8],           // Unique identifier, e.g., b"ASTRTRDE"
+    version: u32,             // Always start at VERSION = 1
+    type_id: u32,             // Optional type discriminant
+
+    // CONFIGURATION (offset 16-48)
+    capacity: u64,            // Ring size (MUST be power-of-2)
+    mask: u64,                // capacity - 1 (for bitwise modulo)
+    max_symbols: u32,         // For multi-symbol: usually 64
+    num_symbols: u32,         // Current symbol count
+    total_shm_size: u64,      // Total allocated bytes
+
+    // PRODUCER STATE (offset 48-64)
+    producer_cursor: AtomicI64,  // Single-symbol: atomic cursor
+
+    // CONSUMER MANAGEMENT (offset 64+)
+    max_consumers: u32,          // Always 256
+    active_consumers: u32,       // Number of registered consumers
+    consumer_cursors: [AtomicI64; 256],
+    consumer_active: [AtomicU8; 256],
+
+    // DIAGNOSTICS
+    total_published: AtomicU64,
+    total_overruns: AtomicU64,
+    last_publish_ts: AtomicI64,
+}
+```
+
+
+4.5 MEMORY ALIGNMENT REQUIREMENTS
+---------------------------------
+
+```rust
+/// Align to 64-byte cache line boundary
+#[inline(always)]
+const fn align_to_64(value: u64) -> u64 {
+    (value + 63) & !63
+}
+
+/// Align to 4KB page boundary for total SHM size
+#[inline(always)]
+const fn align_to_page(value: u64) -> u64 {
+    (value + 4095) & !4095
+}
+
+/// Capacity MUST be power-of-2
+#[inline(always)]
+const fn ceil_pow2(x: u64) -> u64 {
+    if x <= 1 { return 1; }
+    let mut x = x - 1;
+    x |= x >> 1;
+    x |= x >> 2;
+    x |= x >> 4;
+    x |= x >> 8;
+    x |= x >> 16;
+    x |= x >> 32;
+    x + 1
+}
+```
+
+
+4.6 FIELD REGISTRY PATTERN
+--------------------------
+
+Every SHM node MUST expose a field registry for generic consumption:
+
+```rust
+pub struct FieldInfo {
+    pub position: usize,
+    pub dtype: &'static str,  // "float64", "int64", "uint64", "uint8"
+}
+
+pub struct FieldRegistry {
+    fields: HashMap<&'static str, FieldInfo>,
+}
+
+lazy_static! {
+    pub static ref FIELD_REGISTRY: FieldRegistry = {
+        let mut fields = HashMap::new();
+        fields.insert("price", FieldInfo { position: 0, dtype: "float64" });
+        fields.insert("quantity", FieldInfo { position: 1, dtype: "float64" });
+        fields.insert("event_ts", FieldInfo { position: 2, dtype: "int64" });
+        fields.insert("sys_ts", FieldInfo { position: 3, dtype: "int64" });
+        fields.insert("seq", FieldInfo { position: 4, dtype: "uint64" });
+        FieldRegistry { fields }
+    };
+}
+
+pub fn get_field_registry() -> &'static FieldRegistry {
+    &FIELD_REGISTRY
+}
+
+pub fn get_magic_bytes() -> &'static [u8; 8] {
+    b"MYSHM001"
+}
+```
+
+
+4.7 is_ready FIELD (MANDATORY)
+------------------------------
+
+All consumer `get()` methods MUST include `is_ready` in their output:
+
+```rust
+pub struct ConsumerResult {
+    pub first_seq: u64,
+    pub next_seq: u64,
+    pub overrun: bool,
+    pub view_start_index: u64,
+    pub view_end_index: u64,
+    pub is_ready: bool,  // MANDATORY
+    // ... field views
+}
+```
+
+`is_ready` semantics:
+- Stateless nodes: `true` when `producer_cursor >= 0`
+- Time-windowed nodes: `true` when `current_ts - first_event_ts >= window_ms`
+- Per-symbol: Each symbol has its own `is_ready` state
+- Monotonic: Once `true`, NEVER goes back to `false`
+
+
+================================================================================
+PART V - DATA STRUCTURES AND ALGORITHMS
+================================================================================
+
+5.1 STREAMING ALGORITHM PRINCIPLE
+---------------------------------
+
+"Never recompute what you can update incrementally."
+
+For HFT, we need O(1) updates. Common patterns:
+
+| Problem              | Naive  | Optimal        | Data Structure              |
+|----------------------|--------|----------------|------------------------------|
+| Running mean         | O(n)   | O(1)           | Running sum + count          |
+| Running variance     | O(n)   | O(1)           | Welford's algorithm          |
+| Sliding window max   | O(n)   | O(1) amortized | Monotonic decreasing deque   |
+| Sliding window min   | O(n)   | O(1) amortized | Monotonic increasing deque   |
+| VWAP                 | O(n)   | O(1)           | Running sum(price*vol), sum(vol) |
+| EMA                  | O(1)   | O(1)           | Single state variable        |
+| Range (high-low)     | O(n)   | O(1) amortized | Two monotonic deques         |
+
+
+5.2 FIFO RING BUFFER
+--------------------
+
+For sliding window storage:
+
+```rust
+pub struct FifoRing<T> {
+    data: Box<[T]>,
+    capacity: usize,
+    mask: usize,       // capacity - 1
+    head: usize,       // Index of oldest
+    tail: usize,       // Index where next goes
+    count: usize,
+}
+
+impl<T: Copy + Default> FifoRing<T> {
+    pub fn new(capacity: usize) -> Self {
+        assert!(capacity.is_power_of_two());
+        Self {
+            data: vec![T::default(); capacity].into_boxed_slice(),
+            capacity,
+            mask: capacity - 1,
+            head: 0,
+            tail: 0,
+            count: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub fn push(&mut self, value: T) {
+        let pos = self.tail & self.mask;
+        self.data[pos] = value;
+        self.tail = self.tail.wrapping_add(1);
+        self.count += 1;
+    }
+
+    #[inline(always)]
+    pub fn pop_front(&mut self) -> Option<T> {
+        if self.count == 0 {
+            return None;
+        }
+        let pos = self.head & self.mask;
+        let value = self.data[pos];
+        self.head = self.head.wrapping_add(1);
+        self.count -= 1;
+        Some(value)
+    }
+
+    #[inline(always)]
+    pub fn front(&self) -> Option<&T> {
+        if self.count == 0 {
+            None
+        } else {
+            Some(&self.data[self.head & self.mask])
+        }
+    }
+}
+```
+
+
+5.3 MONOTONIC DEQUE (O(1) Min/Max)
+----------------------------------
+
+For sliding window min/max:
+
+```rust
+pub struct MonotonicDeque {
+    indices: Box<[u64]>,  // Store indices into main FIFO
+    capacity: usize,
+    mask: usize,
+    head: usize,
+    tail: usize,
+    count: usize,
+}
+
+impl MonotonicDeque {
+    /// Push index, maintaining monotonic property (for max)
+    #[inline(always)]
+    pub fn push_max(&mut self, index: u64, values: &[f64]) {
+        let new_value = values[(index as usize) & (values.len() - 1)];
+
+        // Pop smaller values from tail
+        while self.count > 0 {
+            let tail_idx = self.indices[(self.tail - 1) & self.mask];
+            let tail_value = values[(tail_idx as usize) & (values.len() - 1)];
+            if tail_value >= new_value {
+                break;
+            }
+            self.tail -= 1;
+            self.count -= 1;
+        }
+
+        // Add new index
+        self.indices[self.tail & self.mask] = index;
+        self.tail += 1;
+        self.count += 1;
+    }
+
+    /// Remove evicted index from front
+    #[inline(always)]
+    pub fn evict_if_front(&mut self, evicted_index: u64) {
+        if self.count > 0 && self.indices[self.head & self.mask] == evicted_index {
+            self.head += 1;
+            self.count -= 1;
+        }
+    }
+
+    /// Get current max
+    #[inline(always)]
+    pub fn get_max(&self, values: &[f64]) -> Option<f64> {
+        if self.count == 0 {
+            return None;
+        }
+        let max_idx = self.indices[self.head & self.mask];
+        Some(values[(max_idx as usize) & (values.len() - 1)])
+    }
+}
+```
+
+
+5.4 RUNNING STATISTICS (Welford's Algorithm)
+--------------------------------------------
+
+For incremental mean/variance/skew/kurtosis:
+
+```rust
+pub struct RunningStats {
+    s1: f64,  // Sum of x
+    s2: f64,  // Sum of x^2
+    s3: f64,  // Sum of x^3
+    s4: f64,  // Sum of x^4
+    n: u64,   // Count
+}
+
+impl RunningStats {
+    #[inline(always)]
+    pub fn add(&mut self, x: f64) {
+        let x2 = x * x;
+        let x3 = x2 * x;
+        let x4 = x2 * x2;
+        self.s1 += x;
+        self.s2 += x2;
+        self.s3 += x3;
+        self.s4 += x4;
+        self.n += 1;
+    }
+
+    #[inline(always)]
+    pub fn remove(&mut self, x: f64) {
+        let x2 = x * x;
+        let x3 = x2 * x;
+        let x4 = x2 * x2;
+        self.s1 -= x;
+        self.s2 -= x2;
+        self.s3 -= x3;
+        self.s4 -= x4;
+        self.n -= 1;
+    }
+
+    pub fn mean(&self) -> f64 {
+        if self.n == 0 { return f64::NAN; }
+        self.s1 / (self.n as f64)
+    }
+
+    pub fn variance(&self) -> f64 {
+        if self.n == 0 { return f64::NAN; }
+        let n = self.n as f64;
+        let mean = self.s1 / n;
+        let e2 = self.s2 / n;
+        e2 - mean * mean
+    }
+
+    pub fn std(&self) -> f64 {
+        self.variance().sqrt()
+    }
+}
+```
+
+
+5.5 EXPONENTIAL MOVING AVERAGE
+------------------------------
+
+```rust
+pub struct Ema {
+    value: f64,
+    alpha: f64,
+    initialized: bool,
+}
+
+impl Ema {
+    pub fn new(alpha: f64) -> Self {
+        assert!(alpha > 0.0 && alpha <= 1.0);
+        Self { value: 0.0, alpha, initialized: false }
+    }
+
+    /// Create from period (alpha = 2 / (period + 1))
+    pub fn from_period(period: usize) -> Self {
+        Self::new(2.0 / (period as f64 + 1.0))
+    }
+
+    #[inline(always)]
+    pub fn update(&mut self, x: f64) -> f64 {
+        if !self.initialized {
+            self.value = x;
+            self.initialized = true;
+        } else {
+            self.value = self.alpha * x + (1.0 - self.alpha) * self.value;
+        }
+        self.value
+    }
+}
+```
+
+
+================================================================================
+PART VI - NAMING CONVENTIONS
+================================================================================
+
+6.1 GENERAL PRINCIPLES
+----------------------
+
+1. Names must communicate intent WITHOUT requiring context
+2. Prefer verbose, descriptive names over abbreviations
+3. Names should be pronounceable and searchable
+4. Use domain terminology consistently
+5. Name length should match scope
+
+BAD:
+```rust
+fn proc(d: &[u8], t: i64) -> Vec<f64> { ... }
+let ts = 0;
+let amt = 0.0;
+```
+
+GOOD:
+```rust
+fn filter_values_after_timestamp(data_points: &[DataPoint], cutoff_timestamp_ns: i64) -> Vec<f64> { ... }
+let timestamp_ns = 0;
+let order_quantity = 0.0;
+```
+
+
+6.2 RUST-SPECIFIC CONVENTIONS
+-----------------------------
+
+| Type        | Convention      | Example                     |
+|-------------|-----------------|------------------------------|
+| Modules     | snake_case      | `order_book`, `trade_flow`   |
+| Types       | PascalCase      | `OrderBook`, `TradeFlow`     |
+| Functions   | snake_case      | `calculate_vwap()`           |
+| Methods     | snake_case      | `order_book.update()`        |
+| Constants   | SCREAMING_SNAKE | `MAX_SYMBOLS`, `HEADER_SIZE` |
+| Statics     | SCREAMING_SNAKE | `FIELD_REGISTRY`             |
+| Variables   | snake_case      | `bid_price`, `order_count`   |
+| Lifetimes   | lowercase       | `'a`, `'data`                |
+| Type params | PascalCase      | `T`, `Item`, `Value`         |
+
+
+6.3 DOMAIN-SPECIFIC NAMING
+--------------------------
+
+Use consistent terminology throughout:
+
+| Concept          | Standard Name       | Do NOT Use              |
+|------------------|---------------------|-------------------------|
+| Order book       | `orderbook`         | `order_book`, `ob`      |
+| Best bid         | `best_bid`          | `bid`, `buy_price`      |
+| Best ask         | `best_ask`          | `ask`, `sell_price`     |
+| Trade quantity   | `quantity`          | `qty`, `size`, `amount` |
+| Timestamp (ns)   | `timestamp_ns`      | `ts`, `time`            |
+| Timestamp (ms)   | `timestamp_ms`      | `ts_ms`                 |
+| Sequence number  | `seq`               | `sequence`, `seqnum`    |
+
+
+6.4 BOOLEAN NAMING
+------------------
+
+Use prefixes: `is_`, `has_`, `can_`, `should_`
+
+```rust
+let is_connected: bool;
+let has_position: bool;
+let can_trade: bool;
+let should_persist: bool;
+```
+
+
+6.5 UNITS IN NAMES
+------------------
+
+Always include units when applicable:
+
+```rust
+let delay_ms: i64;
+let price_ticks: i64;
+let size_bytes: usize;
+let timeout_ns: i64;
+let window_ms: i64;
+```
+
+
+================================================================================
+PART VII - CODE QUALITY STANDARDS
+================================================================================
+
+7.1 COMPLEXITY TARGETS
+----------------------
+
+| Metric                     | Target    | Hard Limit |
+|----------------------------|-----------|------------|
+| Function cyclomatic complexity | ≤ 5   | ≤ 10       |
+| Function length            | ≤ 30 lines| ≤ 50 lines |
+| Nesting depth              | ≤ 2 levels| ≤ 3 levels |
+| Parameters per function    | ≤ 3       | ≤ 5        |
+
+
+7.2 FUNCTION SIZE
+-----------------
+
+Each function should do ONE thing. If you can name what a block does, extract it.
+
+BAD:
+```rust
+fn process_order(order: &Order) -> Result<(), Error> {
+    // validate (20 lines)
+    if order.price <= 0.0 { return Err(...); }
+    if order.quantity <= 0.0 { return Err(...); }
+    // ... more validation
+
+    // calculate fees (15 lines)
+    let base_fee = order.quantity * 0.001;
+    let fee = if order.is_maker { base_fee * 0.8 } else { base_fee };
+    // ... more fee calculation
+
+    // execute (25 lines)
+    // ...
+}
+```
+
+GOOD:
+```rust
+fn process_order(order: &Order) -> Result<(), Error> {
+    validate_order(order)?;
+    let fee = calculate_order_fee(order);
+    execute_order(order, fee)
+}
+
+fn validate_order(order: &Order) -> Result<(), ValidationError> { ... }
+fn calculate_order_fee(order: &Order) -> f64 { ... }
+fn execute_order(order: &Order, fee: f64) -> Result<(), ExecutionError> { ... }
+```
+
+
+7.3 EARLY RETURNS
+-----------------
+
+Use early returns to reduce nesting:
+
+BAD:
+```rust
+fn process(data: Option<&Data>) {
+    if let Some(data) = data {
+        if !data.is_empty() {
+            if data.is_valid() {
+                // actual work here
+            }
+        }
+    }
+}
+```
+
+GOOD:
+```rust
+fn process(data: Option<&Data>) {
+    let data = match data {
+        Some(d) => d,
+        None => return,
+    };
+    if data.is_empty() {
+        return;
+    }
+    if !data.is_valid() {
+        return;
+    }
+    // actual work here
+}
+```
+
+
+7.4 ERROR HANDLING
+------------------
+
+Use `Result<T, E>` for fallible operations. Use `?` operator liberally.
+
+```rust
+pub fn create(name: &str, capacity: u64) -> Result<Self, CreateError> {
+    let shm = SharedMemory::create(name, calculate_size(capacity))?;
+    let header = initialize_header(&shm, capacity)?;
+    setup_arrays(&shm, &header)?;
+    Ok(Self { shm, header })
+}
+```
+
+Define specific error types:
+
+```rust
+#[derive(Debug, thiserror::Error)]
+pub enum CreateError {
+    #[error("SHM creation failed: {0}")]
+    ShmError(#[from] std::io::Error),
+
+    #[error("Invalid capacity: {0} (must be power of 2)")]
+    InvalidCapacity(u64),
+
+    #[error("Symbol limit exceeded: {0} > {1}")]
+    TooManySymbols(u32, u32),
+}
+```
+
+
+7.5 DOCUMENTATION
+-----------------
+
+Document public APIs with doc comments:
+
+```rust
+/// Creates a new order book for the specified symbol.
+///
+/// # Arguments
+///
+/// * `symbol` - Trading symbol (e.g., "BTCUSDT")
+/// * `capacity` - Maximum number of price levels (must be power of 2)
+///
+/// # Returns
+///
+/// A new `OrderBook` instance, or an error if creation failed.
+///
+/// # Errors
+///
+/// Returns `CreateError::InvalidCapacity` if capacity is not a power of 2.
+///
+/// # Example
+///
+/// ```
+/// let orderbook = OrderBook::new("BTCUSDT", 1024)?;
+/// ```
+pub fn new(symbol: &str, capacity: usize) -> Result<Self, CreateError> {
+    // ...
+}
+```
+
+
+7.6 UNSAFE CODE DOCUMENTATION
+-----------------------------
+
+ALL unsafe blocks MUST document safety requirements:
+
+```rust
+/// Fast copy using raw pointers.
+///
+/// # Safety
+///
+/// Caller must ensure:
+/// - `dst` and `src` are valid pointers
+/// - `dst` and `src` are properly aligned for their types
+/// - `count` does not exceed the allocation sizes
+/// - The regions do not overlap (use copy instead of copy_nonoverlapping if they might)
+/// - No other mutable references to `dst` region exist
+#[inline(always)]
+pub unsafe fn fast_copy<T: Copy>(dst: *mut T, src: *const T, count: usize) {
+    std::ptr::copy_nonoverlapping(src, dst, count);
+}
+```
+
+
+================================================================================
+PART VIII - TESTING REQUIREMENTS
+================================================================================
+
+8.1 TEST FILE ORGANIZATION
+--------------------------
+
+```
+rust/
+├── src/
+│   └── lib.rs
+├── tests/                    # Integration tests
+│   ├── common/               # Shared test utilities
+│   │   └── mod.rs
+│   ├── orderbook_tests.rs
+│   ├── trades_tests.rs
+│   └── ...
+└── benches/                  # Benchmarks
+    ├── orderbook_bench.rs
+    └── ...
+```
+
+Unit tests go in the same file as the code:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_orderbook_update() {
+        // ...
+    }
+}
+```
+
+
+8.2 TEST CATEGORIES
+-------------------
+
+Every module needs:
+
+1. **Unit Tests**: Test individual functions/methods
+2. **Integration Tests**: Test module interactions
+3. **Property Tests**: Test invariants (use `proptest` crate)
+4. **Benchmark Tests**: Measure performance
+5. **Stress Tests**: High-load scenarios
+
+
+8.3 REQUIRED TEST COVERAGE
+--------------------------
+
+For each Python test, create equivalent Rust test.
+
+PLUS add Rust-specific tests for:
+
+| Category                | What to Test                                  |
+|-------------------------|-----------------------------------------------|
+| Memory safety           | No use-after-free, no double-free             |
+| Thread safety           | Safe concurrent access, no data races         |
+| Panic safety            | Panics don't corrupt state                    |
+| Drop semantics          | Resources properly cleaned up                 |
+| Lifetime edge cases     | Borrows don't outlive data                    |
+| Send/Sync              | Types are safe to send across threads          |
+| Overflow handling      | Integer overflow behaves correctly             |
+
+
+8.4 TEST NAMING
+---------------
+
+```rust
+#[test]
+fn test_[unit]_[scenario]_[expected_behavior]() {
+    // ...
+}
+
+// Examples:
+fn test_orderbook_update_with_new_price_level_increases_depth()
+fn test_orderbook_update_with_zero_quantity_removes_level()
+fn test_ring_buffer_wraparound_preserves_data_integrity()
+fn test_concurrent_publish_does_not_lose_messages()
+```
+
+
+8.5 TEST STRUCTURE
+------------------
+
+Use Arrange-Act-Assert pattern:
+
+```rust
+#[test]
+fn test_vwap_calculation() {
+    // Arrange
+    let mut vwap = VwapCalculator::new();
+    let trades = vec![
+        Trade { price: 100.0, quantity: 10.0 },
+        Trade { price: 101.0, quantity: 20.0 },
+    ];
+
+    // Act
+    for trade in &trades {
+        vwap.add(trade.price, trade.quantity);
+    }
+    let result = vwap.get();
+
+    // Assert
+    let expected = (100.0 * 10.0 + 101.0 * 20.0) / (10.0 + 20.0);
+    assert!((result - expected).abs() < 1e-10);
+}
+```
+
+
+8.6 PROPERTY-BASED TESTING
+--------------------------
+
+Use `proptest` for invariant testing:
+
+```rust
+use proptest::prelude::*;
+
+proptest! {
+    #[test]
+    fn ring_buffer_maintains_fifo_order(
+        values in prop::collection::vec(any::<u64>(), 1..1000)
+    ) {
+        let mut ring = RingBuffer::new(1024);
+
+        for &v in &values {
+            ring.push(v);
+        }
+
+        let mut popped = Vec::new();
+        while let Some(v) = ring.pop() {
+            popped.push(v);
+        }
+
+        // FIFO order maintained
+        let expected: Vec<_> = values.into_iter().rev().collect();
+        assert_eq!(popped, expected);
+    }
+}
+```
+
+
+8.7 BENCHMARK TESTS
+-------------------
+
+```rust
+use criterion::{criterion_group, criterion_main, Criterion, black_box};
+
+fn benchmark_orderbook_operations(c: &mut Criterion) {
+    let mut group = c.benchmark_group("orderbook");
+
+    group.bench_function("update_100_levels", |b| {
+        let mut ob = OrderBook::new(1024);
+        b.iter(|| {
+            for i in 0..100 {
+                black_box(ob.update(100.0 + i as f64, 10.0));
+            }
+        })
+    });
+
+    group.bench_function("get_best_bid", |b| {
+        let mut ob = OrderBook::new(1024);
+        for i in 0..100 {
+            ob.update(100.0 + i as f64, 10.0);
+        }
+        b.iter(|| black_box(ob.best_bid()))
+    });
+
+    group.finish();
+}
+
+criterion_group!(benches, benchmark_orderbook_operations);
+criterion_main!(benches);
+```
+
+
+8.8 COMPARING WITH PYTHON
+-------------------------
+
+Create comparison tests that verify Rust output matches Python:
+
+```rust
+/// Test that Rust VWAP matches Python VWAP for same input
+#[test]
+fn test_vwap_matches_python_reference() {
+    // Input data (same as Python test)
+    let trades = vec![
+        (100.0, 10.0, 1000),
+        (101.0, 20.0, 2000),
+        (99.5, 15.0, 3000),
+    ];
+
+    // Python reference output (copied from Python test)
+    let python_vwap = 100.233333333;
+
+    // Rust calculation
+    let mut vwap = VwapCalculator::new();
+    for (price, qty, _ts) in trades {
+        vwap.add(price, qty);
+    }
+    let rust_vwap = vwap.get();
+
+    // Must match within floating point tolerance
+    assert!(
+        (rust_vwap - python_vwap).abs() < 1e-6,
+        "Rust VWAP {} != Python VWAP {}",
+        rust_vwap, python_vwap
+    );
+}
+```
+
+
+================================================================================
+PART IX - COMMON PATTERNS AND IDIOMS
+================================================================================
+
+9.1 NEWTYPE PATTERN FOR TYPE SAFETY
+-----------------------------------
+
+Wrap primitive types for domain meaning:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Price(pub f64);
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Quantity(pub f64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimestampNs(pub i64);
+
+// Prevents mixing up price and quantity in function calls
+fn calculate_notional(price: Price, quantity: Quantity) -> f64 {
+    price.0 * quantity.0
+}
+```
+
+
+9.2 BUILDER PATTERN FOR COMPLEX CONSTRUCTION
+--------------------------------------------
+
+```rust
+pub struct OrderBookBuilder {
+    symbol: Option<String>,
+    capacity: usize,
+    max_consumers: usize,
+}
+
+impl OrderBookBuilder {
+    pub fn new() -> Self {
+        Self {
+            symbol: None,
+            capacity: 1024,
+            max_consumers: 256,
+        }
+    }
+
+    pub fn symbol(mut self, symbol: &str) -> Self {
+        self.symbol = Some(symbol.to_string());
+        self
+    }
+
+    pub fn capacity(mut self, capacity: usize) -> Self {
+        self.capacity = capacity;
+        self
+    }
+
+    pub fn build(self) -> Result<OrderBook, BuildError> {
+        let symbol = self.symbol.ok_or(BuildError::MissingSymbol)?;
+        OrderBook::new(&symbol, self.capacity)
+    }
+}
+
+// Usage
+let ob = OrderBookBuilder::new()
+    .symbol("BTCUSDT")
+    .capacity(2048)
+    .build()?;
+```
+
+
+9.3 INTERIOR MUTABILITY FOR SHARED STATE
+----------------------------------------
+
+For SHM-backed structures that need shared access:
+
+```rust
+use std::cell::UnsafeCell;
+use std::sync::atomic::AtomicI64;
+
+pub struct SharedRing {
+    // Atomic cursors for lock-free access
+    producer_cursor: AtomicI64,
+    consumer_cursors: [AtomicI64; 256],
+
+    // Data accessed with interior mutability
+    data: UnsafeCell<Box<[u8]>>,
+}
+
+// SAFETY: Access is coordinated through atomic cursors
+unsafe impl Sync for SharedRing {}
+```
+
+
+9.4 ZERO-COPY VIEWS
+-------------------
+
+Return views instead of copying data:
+
+```rust
+pub struct ConsumerResult<'a> {
+    pub first_seq: u64,
+    pub next_seq: u64,
+    pub prices: &'a [f64],      // View into SHM
+    pub quantities: &'a [f64],  // View into SHM
+    pub timestamps: &'a [i64],  // View into SHM
+}
+
+impl Consumer {
+    pub fn get(&self, symbol: &str) -> ConsumerResult<'_> {
+        // Returns views with lifetime tied to self
+        // NO COPYING
+        ConsumerResult {
+            prices: self.get_price_slice(symbol),
+            quantities: self.get_quantity_slice(symbol),
+            // ...
+        }
+    }
+}
+```
+
+
+9.5 CONST GENERICS FOR FIXED SIZES
+----------------------------------
+
+```rust
+pub struct FixedRing<T, const N: usize> {
+    data: [T; N],
+    head: usize,
+    tail: usize,
+}
+
+impl<T: Copy + Default, const N: usize> FixedRing<T, N> {
+    pub const fn new() -> Self {
+        Self {
+            data: [T::default(); N],
+            head: 0,
+            tail: 0,
+        }
+    }
+}
+
+// Usage: Stack-allocated, no heap
+let ring: FixedRing<u64, 1024> = FixedRing::new();
+```
+
+
+9.6 TYPE-STATE PATTERN FOR PROTOCOLS
+------------------------------------
+
+```rust
+// Connection states
+pub struct Disconnected;
+pub struct Connecting;
+pub struct Connected;
+
+pub struct Client<State> {
+    // ...
+    _state: std::marker::PhantomData<State>,
+}
+
+impl Client<Disconnected> {
+    pub fn new() -> Self { ... }
+
+    pub fn connect(self) -> Client<Connecting> { ... }
+}
+
+impl Client<Connecting> {
+    pub fn wait_connected(self) -> Result<Client<Connected>, Error> { ... }
+}
+
+impl Client<Connected> {
+    pub fn send(&mut self, msg: &[u8]) { ... }
+    pub fn disconnect(self) -> Client<Disconnected> { ... }
+}
+
+// Compile-time enforcement: can't call send() on disconnected client
+```
+
+
+================================================================================
+PART X - ANTI-PATTERNS TO AVOID
+================================================================================
+
+10.1 ALLOCATION IN HOT PATHS
+----------------------------
+
+BAD:
+```rust
+fn process_trade(&self, trade: &Trade) {
+    let key = format!("{}_{}", trade.symbol, trade.seq);  // ALLOCATION
+    let buffer = vec![0u8; 1024];  // ALLOCATION
+    // ...
+}
+```
+
+GOOD:
+```rust
+fn process_trade(&mut self, trade: &Trade) {
+    // Pre-allocated buffers
+    self.key_buffer.clear();
+    write!(&mut self.key_buffer, "{}_{}", trade.symbol, trade.seq).unwrap();
+    // Use self.buffer instead of allocating
+}
+```
+
+
+10.2 UNNECESSARY CLONING
+------------------------
+
+BAD:
+```rust
+fn process(data: &[u8]) {
+    let owned = data.to_vec();  // UNNECESSARY CLONE
+    do_something(&owned);
+}
+```
+
+GOOD:
+```rust
+fn process(data: &[u8]) {
+    do_something(data);  // Use reference directly
+}
+```
+
+
+10.3 EXCESSIVE BOXING
+---------------------
+
+BAD:
+```rust
+struct Order {
+    price: Box<f64>,    // Unnecessary indirection
+    quantity: Box<f64>,
+}
+```
+
+GOOD:
+```rust
+struct Order {
+    price: f64,
+    quantity: f64,
+}
+```
+
+
+10.4 IGNORING COMPILER WARNINGS
+-------------------------------
+
+ALL warnings must be addressed:
+
+```rust
+#![deny(warnings)]
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+```
+
+
+10.5 USING STRING KEYS IN HOT PATHS
+-----------------------------------
+
+BAD:
+```rust
+let prices: HashMap<String, f64>;  // String keys = allocation per lookup
+let price = prices.get("BTCUSDT");
+```
+
+GOOD:
+```rust
+// Use symbol index instead
+let symbol_to_idx: HashMap<String, usize>;  // Populated once at startup
+let prices: Vec<f64>;  // Indexed by symbol index
+let idx = symbol_to_idx["BTCUSDT"];
+let price = prices[idx];
+```
+
+
+10.6 RECOMPUTING MASKS/CONSTANTS
+--------------------------------
+
+BAD:
+```rust
+fn get_slot(&self, seq: u64) -> usize {
+    (seq % self.capacity) as usize  // DIVISION - expensive
+}
+```
+
+GOOD:
+```rust
+fn get_slot(&self, seq: u64) -> usize {
+    (seq & self.mask) as usize  // BITWISE AND - fast
+}
+```
+
+
+10.7 LOCK CONTENTION
+--------------------
+
+BAD:
+```rust
+fn publish(&self, data: &[u8]) {
+    let mut guard = self.lock.lock().unwrap();
+    // ... write to buffer
+}
+```
+
+GOOD:
+```rust
+fn publish(&self, data: &[u8]) {
+    // Lock-free using atomics
+    let slot = self.cursor.fetch_add(1, Ordering::AcqRel);
+    // ... write to slot
+}
+```
+
+
+10.8 PANICKING IN PRODUCTION CODE
+---------------------------------
+
+BAD:
+```rust
+fn get_symbol_index(&self, symbol: &str) -> usize {
+    self.symbol_map[symbol]  // PANICS if symbol not found
+}
+```
+
+GOOD:
+```rust
+fn get_symbol_index(&self, symbol: &str) -> Option<usize> {
+    self.symbol_map.get(symbol).copied()
+}
+
+// Or if panic is truly unrecoverable:
+fn get_symbol_index(&self, symbol: &str) -> usize {
+    self.symbol_map.get(symbol)
+        .copied()
+        .expect("symbol must be registered before use")
+}
+```
+
+
+================================================================================
+PART XI - CHECKLIST FOR EACH REWRITE
+================================================================================
+
+Use this checklist for EVERY module you rewrite. Do not mark complete until
+ALL items are checked.
+
+PRE-IMPLEMENTATION
+------------------
+[ ] Read the Python/Cython source file thoroughly
+[ ] Document what the code does and why
+[ ] Read ALL associated Python test files
+[ ] Understand the test fixtures and edge cases
+[ ] Identify Rust-specific concerns to test
+
+TEST CREATION
+-------------
+[ ] Create Rust test file mirroring Python tests
+[ ] Port ALL Python tests to Rust
+[ ] Add memory safety tests
+[ ] Add thread safety tests
+[ ] Add panic safety tests
+[ ] Add property-based tests (where applicable)
+[ ] Add benchmark tests
+[ ] Verify test infrastructure compiles
+[ ] Verify tests fail appropriately (not implemented yet)
+
+IMPLEMENTATION
+--------------
+[ ] Implement with correctness first
+[ ] Follow all naming conventions
+[ ] Follow all code quality standards
+[ ] Use appropriate data structures (Part V)
+[ ] Use appropriate patterns (Part IX)
+[ ] Avoid all anti-patterns (Part X)
+[ ] Add documentation to all public APIs
+[ ] Document all unsafe blocks
+
+TESTING
+-------
+[ ] Run ALL tests
+[ ] ALL tests PASS (zero skip, zero fail)
+[ ] Benchmark shows acceptable performance
+[ ] No compiler warnings
+[ ] No clippy warnings
+
+RUNNER VERIFICATION
+-------------------
+[ ] Create runner script
+[ ] Runner starts without errors
+[ ] Runner processes data correctly
+[ ] Output matches expected format
+[ ] Performance meets targets
+[ ] No memory leaks
+[ ] Graceful shutdown works
+
+PYTHON-RUST EQUIVALENCE (CRITICAL)
+----------------------------------
+[ ] Extract test vectors from Python test fixtures
+[ ] Run Python implementation with test vectors
+[ ] Capture Python outputs with full precision
+[ ] Run Rust implementation with IDENTICAL inputs
+[ ] Compare outputs: floating point within epsilon
+[ ] Compare outputs: integers EXACT match
+[ ] Compare outputs: sequences same length/order
+[ ] Document any floating-point epsilon used
+[ ] Create rust_matches_python equivalence test
+[ ] All equivalence tests PASS
+
+FINAL
+-----
+[ ] Code review (self or peer)
+[ ] All checklist items verified (including Python-Rust equivalence)
+[ ] Module marked COMPLETE
+
+
+================================================================================
+PART XII - SHM PROCESS ARCHITECTURE: PYTHON TO RUST CONVERSION
+================================================================================
+
+This section provides explicit guidance on converting the Python/Cython SHM
+multi-process architecture to Rust. The Rust implementation will be RUST-ONLY -
+no Python interoperability required.
+
+12.1 PROCESS TOPOLOGY MODEL
+---------------------------
+
+In HFT, we explicitly control which nodes run in which processes and on which
+CPU cores. The Rust implementation MUST make this explicit.
+
+EXAMPLE TOPOLOGY:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         PROCESS TOPOLOGY DEFINITION                         │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  Process 0              Process 1              Process 2                    │
+│  Name: "data_etl"       Name: "aggregators"    Name: "strategy"             │
+│  Core: 0                Core: 1                Core: 2                      │
+│  Priority: REALTIME     Priority: REALTIME     Priority: REALTIME           │
+│  ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐          │
+│  │ TradesProducer  │    │ OhlcProducer    │    │ StrategyNode    │          │
+│  │ OrderbookProd.  │───>│ VwapProducer    │───>│ ExecutionMgr    │          │
+│  │ MarkPriceProdu. │SHM │ TobProducer     │SHM │                 │          │
+│  └─────────────────┘    └─────────────────┘    └─────────────────┘          │
+│         │                      │                      │                     │
+│         └──────────────────────┴──────────────────────┘                     │
+│                                │                                            │
+│                                v                                            │
+│                    ┌─────────────────────┐                                  │
+│                    │ Process 3           │                                  │
+│                    │ Name: "persistence" │                                  │
+│                    │ Core: 3             │                                  │
+│                    │ Priority: NORMAL    │                                  │
+│                    │ ┌─────────────────┐ │                                  │
+│                    │ │ DbWriter        │ │                                  │
+│                    │ └─────────────────┘ │                                  │
+│                    └─────────────────────┘                                  │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+In Rust, define this topology explicitly in configuration:
+
+```rust
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub struct ProcessConfig {
+    pub name: String,
+    pub cpu_core: Option<usize>,        // Pin to specific core
+    pub priority: ProcessPriority,
+    pub nodes: Vec<NodeConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+pub enum ProcessPriority {
+    Realtime,   // SCHED_FIFO on Linux
+    High,       // Nice -20
+    Normal,     // Default
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NodeConfig {
+    pub node_type: NodeType,
+    pub name: String,
+    pub upstream_shm: Option<String>,   // SHM to consume from
+    pub output_shm: String,             // SHM to produce to
+    pub symbols: Vec<String>,
+    pub params: NodeParams,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TopologyConfig {
+    pub processes: Vec<ProcessConfig>,
+}
+```
+
+
+12.2 PYTHON TO RUST SHM TRANSLATION TABLE
+-----------------------------------------
+
+Use this table when converting Python SHM code to Rust:
+
+┌────────────────────────────────────────┬────────────────────────────────────────┐
+│ PYTHON/CYTHON                          │ RUST EQUIVALENT                        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ SHARED MEMORY CREATION                 │                                        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ from multiprocessing import            │ use shared_memory::*;                  │
+│     shared_memory as shm               │ // or platform-specific:               │
+│                                        │ // Unix: shm_open, mmap               │
+│                                        │ // Windows: CreateFileMappingW        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ shm.SharedMemory(                      │ Shmem::create(                         │
+│     name="my_shm",                     │     ShmemConf::new()                   │
+│     create=True,                       │         .os_id("my_shm")               │
+│     size=4096                          │         .size(4096)                    │
+│ )                                      │ )?                                     │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ shm.SharedMemory(                      │ Shmem::open("my_shm")?                 │
+│     name="my_shm",                     │                                        │
+│     create=False                       │                                        │
+│ )                                      │                                        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ shm.buf[offset:offset+size]            │ &shm.as_slice()[offset..offset+size]   │
+│                                        │ // or unsafe raw pointer access        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ shm.close()                            │ drop(shm)  // implicit                 │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ shm.unlink()                           │ shm.set_owner(true) before drop        │
+│                                        │ // or explicit: remove_file on Unix    │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ MEMORY LAYOUT                          │                                        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ cdef struct Header:                    │ #[repr(C)]                             │
+│     char magic[8]                      │ pub struct Header {                    │
+│     uint32_t version                   │     pub magic: [u8; 8],                │
+│     uint64_t capacity                  │     pub version: u32,                  │
+│                                        │     pub capacity: u64,                 │
+│                                        │ }                                      │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ cdef Header* header = <Header*>buf     │ let header: *mut Header =              │
+│                                        │     buf.as_mut_ptr() as *mut Header;   │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ ATOMIC OPERATIONS                      │                                        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ atomic_load_i64(&cursor)               │ cursor.load(Ordering::Acquire)         │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ atomic_store_i64(&cursor, val)         │ cursor.store(val, Ordering::Release)   │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ atomic_fetch_add_i64(&cursor, 1)       │ cursor.fetch_add(1, Ordering::AcqRel)  │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ _InterlockedCompareExchange64          │ cursor.compare_exchange_weak(          │
+│ (ptr, new, expected)                   │     expected, new,                     │
+│                                        │     Ordering::AcqRel,                  │
+│                                        │     Ordering::Acquire                  │
+│                                        │ )                                      │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ PROCESS/THREAD                         │                                        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ multiprocessing.Process(               │ std::process::Command::new(binary)     │
+│     target=func,                       │     .args(&["--node", "aggregator"])   │
+│     args=(...)                         │     .spawn()?                          │
+│ ).start()                              │ // Each process is separate binary     │
+│                                        │ // or fork() on Unix                   │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ # CPU affinity (external/os.sched)     │ use core_affinity::*;                  │
+│ os.sched_setaffinity(pid, {core})      │ core_affinity::set_for_current(        │
+│                                        │     CoreId { id: core }                │
+│                                        │ );                                     │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ NUMPY ARRAYS OVER SHM                  │                                        │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ np.ndarray(shape, dtype, buffer=buf)   │ std::slice::from_raw_parts[_mut](      │
+│                                        │     ptr as *const T,                   │
+│                                        │     len                                │
+│                                        │ )                                      │
+├────────────────────────────────────────┼────────────────────────────────────────┤
+│ prices_view = np.asarray(              │ let prices: &[f64] = unsafe {          │
+│     <double[:capacity]>(ptr + offset)  │     std::slice::from_raw_parts(        │
+│ )                                      │         (base.add(offset)) as *const f64, │
+│                                        │         capacity                       │
+│                                        │     )                                  │
+│                                        │ };                                     │
+└────────────────────────────────────────┴────────────────────────────────────────┘
+
+
+12.3 PROCESS SPAWNING AND PINNING
+---------------------------------
+
+In Python, process management is often implicit or handled externally.
+In Rust, make it EXPLICIT.
+
+**Process Launcher Pattern:**
+
+```rust
+use std::process::{Command, Child};
+use core_affinity::{self, CoreId};
+
+pub struct ProcessManager {
+    children: Vec<Child>,
+}
+
+impl ProcessManager {
+    /// Spawn all processes according to topology
+    pub fn spawn_topology(config: &TopologyConfig) -> Result<Self, Error> {
+        let mut children = Vec::new();
+
+        for proc_config in &config.processes {
+            let child = Self::spawn_process(proc_config)?;
+            children.push(child);
+        }
+
+        Ok(Self { children })
+    }
+
+    fn spawn_process(config: &ProcessConfig) -> Result<Child, Error> {
+        let mut cmd = Command::new(std::env::current_exe()?);
+
+        cmd.arg("--process-name").arg(&config.name);
+
+        if let Some(core) = config.cpu_core {
+            cmd.arg("--cpu-core").arg(core.to_string());
+        }
+
+        cmd.arg("--priority").arg(format!("{:?}", config.priority));
+
+        // Serialize node configs
+        let nodes_json = serde_json::to_string(&config.nodes)?;
+        cmd.arg("--nodes").arg(nodes_json);
+
+        cmd.spawn().map_err(Into::into)
+    }
+
+    /// Graceful shutdown of all processes
+    pub fn shutdown(&mut self) -> Result<(), Error> {
+        for child in &mut self.children {
+            // Send SIGTERM (Unix) or equivalent
+            child.kill()?;
+        }
+        for child in &mut self.children {
+            child.wait()?;
+        }
+        Ok(())
+    }
+}
+
+/// Called within each spawned process
+pub fn setup_process_affinity(core: Option<usize>, priority: ProcessPriority) {
+    // Pin to CPU core
+    if let Some(core_id) = core {
+        let core = CoreId { id: core_id };
+        if !core_affinity::set_for_current(core) {
+            eprintln!("Warning: Failed to set CPU affinity to core {}", core_id);
+        }
+    }
+
+    // Set process priority
+    #[cfg(target_os = "linux")]
+    {
+        use libc::{sched_param, sched_setscheduler, SCHED_FIFO, SCHED_OTHER};
+
+        match priority {
+            ProcessPriority::Realtime => unsafe {
+                let param = sched_param { sched_priority: 99 };
+                sched_setscheduler(0, SCHED_FIFO, &param);
+            },
+            ProcessPriority::High => unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, -20);
+            },
+            ProcessPriority::Normal => {}
+        }
+    }
+}
+```
+
+
+12.4 SHM RING BUFFER: COMPLETE RUST EQUIVALENT
+----------------------------------------------
+
+Here's the complete pattern for converting a Python SHM ring buffer to Rust:
+
+**Python/Cython Pattern:**
+```python
+# Producer creates SHM
+shm = SharedMemory(name="trades", create=True, size=total_size)
+header = cast_to_header(shm.buf)
+header.magic = b"TRADES01"
+header.capacity = 4096
+header.producer_cursor = -1
+```
+
+**Rust Equivalent:**
+
+```rust
+use shared_memory::{Shmem, ShmemConf};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+pub const MAGIC: &[u8; 8] = b"TRADES01";
+
+#[repr(C)]
+pub struct TradesHeader {
+    pub magic: [u8; 8],
+    pub version: u32,
+    pub _pad0: u32,
+    pub capacity: u64,
+    pub mask: u64,
+    pub num_symbols: u32,
+    pub max_symbols: u32,
+    pub producer_cursor: AtomicI64,
+    // ... more fields
+}
+
+pub struct TradesProducer {
+    shm: Shmem,
+    header: *mut TradesHeader,
+    prices: *mut f64,
+    quantities: *mut f64,
+    timestamps: *mut i64,
+    capacity: usize,
+    mask: usize,
+}
+
+impl TradesProducer {
+    pub fn create(name: &str, capacity: usize) -> Result<Self, Error> {
+        assert!(capacity.is_power_of_two(), "capacity must be power of 2");
+
+        let total_size = Self::calculate_size(capacity);
+
+        // Create SHM
+        let shm = ShmemConf::new()
+            .os_id(name)
+            .size(total_size)
+            .create()?;
+
+        // Initialize header
+        let base = shm.as_ptr() as *mut u8;
+        let header = base as *mut TradesHeader;
+
+        unsafe {
+            (*header).magic = *MAGIC;
+            (*header).version = 1;
+            (*header).capacity = capacity as u64;
+            (*header).mask = (capacity - 1) as u64;
+            (*header).producer_cursor = AtomicI64::new(-1);
+        }
+
+        // Calculate array offsets
+        let prices_offset = std::mem::size_of::<TradesHeader>();
+        let quantities_offset = prices_offset + capacity * std::mem::size_of::<f64>();
+        let timestamps_offset = quantities_offset + capacity * std::mem::size_of::<f64>();
+
+        unsafe {
+            Ok(Self {
+                shm,
+                header,
+                prices: base.add(prices_offset) as *mut f64,
+                quantities: base.add(quantities_offset) as *mut f64,
+                timestamps: base.add(timestamps_offset) as *mut i64,
+                capacity,
+                mask: capacity - 1,
+            })
+        }
+    }
+
+    #[inline(always)]
+    pub fn publish(&self, price: f64, quantity: f64, timestamp: i64) -> u64 {
+        unsafe {
+            // Atomic increment to claim slot
+            let seq = (*self.header)
+                .producer_cursor
+                .fetch_add(1, Ordering::AcqRel) + 1;
+
+            let slot = (seq as usize) & self.mask;
+
+            // Write data (single producer, no synchronization needed for data)
+            *self.prices.add(slot) = price;
+            *self.quantities.add(slot) = quantity;
+            *self.timestamps.add(slot) = timestamp;
+
+            seq as u64
+        }
+    }
+}
+
+impl Drop for TradesProducer {
+    fn drop(&mut self) {
+        // SHM cleanup handled by Shmem drop
+    }
+}
+
+// SAFETY: Producer can be sent between threads (for initial setup)
+// but should only be used from one thread (single producer)
+unsafe impl Send for TradesProducer {}
+```
+
+
+12.5 MULTI-PROCESS NODE COMMUNICATION
+-------------------------------------
+
+Each process runs specific nodes. Nodes communicate ONLY via SHM.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        NODE-TO-PROCESS ASSIGNMENT                           │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  PROCESS BOUNDARY                                                           │
+│  ════════════════                                                           │
+│                                                                             │
+│  Each process is a SEPARATE OS PROCESS (not thread).                        │
+│  Communication between processes is ONLY via SHM ring buffers.              │
+│  NO direct function calls, NO shared heap memory, NO channels.              │
+│                                                                             │
+│  Within a process, nodes can share heap memory if needed,                   │
+│  but cross-process communication MUST use SHM.                              │
+│                                                                             │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  PROCESS 0: data_etl                                                        │
+│  ┌─────────────────────────────────────────────────────────────────────┐   │
+│  │  WebSocket Handler                                                   │   │
+│  │       │                                                              │   │
+│  │       v                                                              │   │
+│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐               │   │
+│  │  │TradesProducer│  │OBProducer    │  │MarkPriceProdu│               │   │
+│  │  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘               │   │
+│  └─────────┼─────────────────┼─────────────────┼───────────────────────┘   │
+│            │                 │                 │                            │
+│            v                 v                 v                            │
+│       [SHM: trades]    [SHM: orderbook]  [SHM: mark_price]                 │
+│            │                 │                 │                            │
+│  ══════════╪═════════════════╪═════════════════╪════════════════════════   │
+│            │                 │                 │                            │
+│  PROCESS 1: aggregators                                                     │
+│  ┌─────────┼─────────────────┼─────────────────┼───────────────────────┐   │
+│  │         v                 v                 v                        │   │
+│  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐               │   │
+│  │  │TradesConsumer│  │OBConsumer    │  │MarkPriceCons │               │   │
+│  │  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘               │   │
+│  │         │                 │                 │                        │   │
+│  │         v                 v                 v                        │   │
+│  │  ┌──────────────┐  ┌──────────────┐                                 │   │
+│  │  │OhlcProducer  │  │TobProducer   │                                 │   │
+│  │  │VwapProducer  │  │              │                                 │   │
+│  │  └──────┬───────┘  └──────┬───────┘                                 │   │
+│  └─────────┼─────────────────┼─────────────────────────────────────────┘   │
+│            │                 │                                              │
+│            v                 v                                              │
+│       [SHM: ohlc]      [SHM: tob]                                          │
+│       [SHM: vwap]                                                          │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Key Rules:**
+
+1. **One Producer per SHM**: Each SHM has exactly ONE producer (single-writer)
+2. **Multiple Consumers**: Multiple processes can attach as consumers
+3. **No Cross-Process Heap**: Processes share NOTHING except SHM regions
+4. **Explicit Topology**: The process-to-node mapping is configuration, not code
+
+
+12.6 CONFIGURATION-DRIVEN TOPOLOGY
+----------------------------------
+
+Define topology in TOML/YAML, not hardcoded:
+
+```toml
+# topology.toml
+
+[[processes]]
+name = "data_etl"
+cpu_core = 0
+priority = "realtime"
+
+[[processes.nodes]]
+type = "TradesProducer"
+name = "aster_trades"
+output_shm = "ast_trades"
+symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+[[processes.nodes]]
+type = "OrderbookProducer"
+name = "aster_orderbook"
+output_shm = "ast_orderbook"
+symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+
+[[processes]]
+name = "aggregators"
+cpu_core = 1
+priority = "realtime"
+
+[[processes.nodes]]
+type = "OhlcProducer"
+name = "ohlc_1s"
+upstream_shm = "ast_trades"
+output_shm = "ast_ohlc_1s"
+symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+[processes.nodes.params]
+window_ms = 1000
+
+[[processes.nodes]]
+type = "VwapProducer"
+name = "vwap_60s"
+upstream_shm = "ast_trades"
+output_shm = "ast_vwap_60s"
+symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+[processes.nodes.params]
+window_ms = 60000
+
+
+[[processes]]
+name = "strategy"
+cpu_core = 2
+priority = "realtime"
+
+[[processes.nodes]]
+type = "StrategyNode"
+name = "market_maker"
+upstream_shm = ["ast_ohlc_1s", "ast_vwap_60s", "ast_orderbook"]
+output_shm = "strategy_signals"
+symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+
+[[processes]]
+name = "persistence"
+cpu_core = 3
+priority = "normal"
+
+[[processes.nodes]]
+type = "DbWriter"
+name = "timescale_writer"
+upstream_shm = ["ast_trades", "ast_ohlc_1s", "ast_vwap_60s"]
+symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+```
+
+
+12.7 PROCESS LIFECYCLE
+----------------------
+
+```rust
+/// Main entry point for any process
+fn main() -> Result<(), Error> {
+    let args = Args::parse();
+
+    // 1. Set CPU affinity and priority FIRST
+    setup_process_affinity(args.cpu_core, args.priority);
+
+    // 2. Parse node configurations
+    let nodes: Vec<NodeConfig> = serde_json::from_str(&args.nodes)?;
+
+    // 3. Create/attach to SHM regions
+    let mut producers = Vec::new();
+    let mut consumers = Vec::new();
+
+    for node_config in &nodes {
+        // Attach to upstream SHMs (consumers)
+        if let Some(upstream) = &node_config.upstream_shm {
+            let consumer = create_consumer(upstream)?;
+            consumers.push(consumer);
+        }
+
+        // Create output SHM (producer)
+        let producer = create_producer(&node_config.output_shm, &node_config)?;
+        producers.push(producer);
+    }
+
+    // 4. Run the node event loop
+    run_event_loop(&mut producers, &mut consumers)?;
+
+    // 5. Cleanup on shutdown (SHM unlink handled by Drop)
+    Ok(())
+}
+```
+
+
+12.8 SHM NAMING CONVENTIONS
+---------------------------
+
+Use consistent SHM names across the system:
+
+| Pattern | Example | Description |
+|---------|---------|-------------|
+| `{exchange}_{feed}` | `ast_trades` | Raw exchange data |
+| `{exchange}_{aggregator}_{window}` | `ast_ohlc_1s` | Aggregated data |
+| `{exchange}_{reducer}` | `ast_tob` | Reduced features |
+| `{strategy}_{output}` | `mm_signals` | Strategy outputs |
+| `{execution}_{feed}` | `exec_positions` | Execution feeds |
+
+These names are used for:
+1. `ShmemConf::new().os_id(name)` - OS-level SHM identifier
+2. Logging and debugging
+3. Configuration references
+
+
+================================================================================
+PART XIII - CACHE-LINE ALIGNMENT AND HUGE PAGES
+================================================================================
+
+This section covers low-level memory optimizations critical for HFT performance.
+These are MANDATORY considerations for any SHM-based ring buffer implementation.
+
+13.1 UNDERSTANDING CACHE-LINE EFFECTS
+-------------------------------------
+
+Modern CPUs operate on 64-byte cache lines, not individual bytes. This has
+profound implications for concurrent data structures:
+
+**FALSE SHARING:**
+
+When two threads access different variables that happen to share a cache line,
+they cause cache-line "ping-pong" between CPU cores. This is FALSE SHARING -
+the threads aren't truly sharing data, but the hardware treats them as if
+they are.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        FALSE SHARING ILLUSTRATED                            │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  MEMORY (64-byte cache line):                                               │
+│  ┌────────────────────────────────────────────────────────────────────┐    │
+│  │ producer_cursor (8 bytes) │ consumer_cursor (8 bytes) │ padding... │    │
+│  └────────────────────────────────────────────────────────────────────┘    │
+│                                                                             │
+│  Core 0 (Producer)              Core 1 (Consumer)                          │
+│  writes producer_cursor         reads consumer_cursor                       │
+│           │                              │                                  │
+│           │ ←── SAME CACHE LINE ──────→ │                                  │
+│           │                              │                                  │
+│           v                              v                                  │
+│  INVALIDATES entire cache line    Must RELOAD entire cache line            │
+│  on Core 1's L1 cache            from L3/main memory                       │
+│                                                                             │
+│  RESULT: 50-100 ns penalty per access (vs 1 ns for L1 hit)                 │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+**THE SOLUTION: CACHE-LINE PADDING**
+
+Ensure that frequently-written variables by different threads are on separate
+cache lines:
+
+```rust
+/// BAD: Producer and consumer cursors share cache line
+#[repr(C)]
+pub struct BadRingHeader {
+    pub producer_cursor: AtomicI64,  // Written by producer
+    pub consumer_cursor: AtomicI64,  // Written by consumer
+    // These are only 16 bytes apart - SAME CACHE LINE!
+}
+
+/// GOOD: Each cursor on its own cache line
+#[repr(C, align(64))]
+pub struct GoodRingHeader {
+    // Producer-owned cache line
+    pub producer_cursor: AtomicI64,
+    _producer_pad: [u8; 56],  // Pad to 64 bytes
+
+    // Consumer-owned cache line
+    pub consumer_cursor: AtomicI64,
+    _consumer_pad: [u8; 56],  // Pad to 64 bytes
+
+    // Read-only configuration (can share cache line)
+    pub capacity: u64,
+    pub mask: u64,
+    // ... other read-only fields
+}
+```
+
+**PERFORMANCE IMPACT:**
+
+| Scenario                  | Latency per atomic op |
+|---------------------------|----------------------|
+| False sharing             | 50-100 ns            |
+| Properly padded           | 5-15 ns              |
+| Same core                 | 1-2 ns               |
+
+
+13.2 CACHE-LINE ALIGNED STRUCTURES
+----------------------------------
+
+**Alignment Rules:**
+
+1. **AtomicI64/AtomicU64**: Must be 8-byte aligned (natural alignment)
+2. **Frequently-written atomics**: Pad to 64-byte cache line boundary
+3. **Read-only data**: Can pack tightly (no padding needed)
+4. **SIMD vectors**: Align to 32 bytes (AVX) or 64 bytes (AVX-512)
+
+**Rust Alignment Syntax:**
+
+```rust
+// Align entire struct to cache line
+#[repr(C, align(64))]
+pub struct CacheLineAligned {
+    pub value: AtomicI64,
+    _padding: [u8; 56],
+}
+
+// Verify alignment at compile time
+const _: () = assert!(std::mem::align_of::<CacheLineAligned>() == 64);
+const _: () = assert!(std::mem::size_of::<CacheLineAligned>() == 64);
+```
+
+**Complete Ring Buffer Header Example:**
+
+```rust
+/// Cache-line optimized ring buffer header for SHM
+///
+/// Memory Layout:
+/// - Bytes 0-63:   Producer cache line (producer writes, consumers read)
+/// - Bytes 64-127: Consumer slot 0 cache line
+/// - Bytes 128+:   Additional consumer slots (64 bytes each)
+/// - After consumers: Read-only configuration
+#[repr(C, align(64))]
+pub struct OptimizedRingHeader {
+    // === CACHE LINE 0: Producer-owned ===
+    pub producer_cursor: AtomicI64,       // offset 0
+    pub producer_seq: AtomicU64,          // offset 8
+    pub total_published: AtomicU64,       // offset 16
+    pub last_publish_ts_ns: AtomicI64,    // offset 24
+    _producer_pad: [u8; 32],              // offset 32, pad to 64
+
+    // === CACHE LINE 1+: Per-consumer cursors ===
+    // Each consumer gets its own cache line to avoid false sharing
+    pub consumer_cursors: [ConsumerSlot; 256],
+
+    // === READ-ONLY CONFIGURATION (after consumer slots) ===
+    pub magic: [u8; 8],
+    pub version: u32,
+    pub capacity: u64,
+    pub mask: u64,
+    pub max_symbols: u32,
+    pub num_symbols: u32,
+}
+
+#[repr(C, align(64))]
+pub struct ConsumerSlot {
+    pub cursor: AtomicI64,      // Where this consumer has read up to
+    pub active: AtomicU8,       // Is this slot in use?
+    _pad: [u8; 55],             // Pad to 64 bytes
+}
+```
+
+
+13.3 HUGE PAGES
+---------------
+
+**WHY HUGE PAGES MATTER:**
+
+Normal 4KB pages require many TLB (Translation Lookaside Buffer) entries.
+The TLB is a small cache (typically 64-1536 entries) that maps virtual to
+physical addresses. TLB misses are expensive (10-100 cycles).
+
+For a 1GB SHM region:
+- 4KB pages: 262,144 pages → frequent TLB misses
+- 2MB pages: 512 pages → TLB easily covers entire region
+- 1GB pages: 1 page → single TLB entry
+
+**HUGE PAGE PERFORMANCE IMPACT:**
+
+| Scenario              | TLB miss rate | Latency impact |
+|-----------------------|---------------|----------------|
+| 4KB pages, random     | 10-30%        | +20-50 ns      |
+| 2MB huge pages        | <1%           | ~0 ns          |
+| 1GB huge pages        | 0%            | ~0 ns          |
+
+
+**ENABLING HUGE PAGES (LINUX):**
+
+```bash
+# Check current huge page settings
+cat /proc/meminfo | grep Huge
+
+# Reserve 2MB huge pages (as root)
+echo 1024 > /proc/sys/vm/nr_hugepages  # Reserve 2GB of huge pages
+
+# Or in /etc/sysctl.conf for persistence
+vm.nr_hugepages = 1024
+```
+
+**RUST IMPLEMENTATION:**
+
+```rust
+#[cfg(target_os = "linux")]
+mod huge_pages {
+    use libc::{c_void, mmap, munmap, MAP_ANONYMOUS, MAP_FAILED, MAP_HUGETLB,
+               MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
+    use std::ptr::null_mut;
+
+    pub const HUGE_PAGE_SIZE_2MB: usize = 2 * 1024 * 1024;
+    pub const MAP_HUGE_2MB: i32 = 21 << 26;  // Huge page size encoding
+
+    /// Allocate memory backed by 2MB huge pages
+    ///
+    /// # Safety
+    /// Caller must ensure size is a multiple of HUGE_PAGE_SIZE_2MB
+    pub unsafe fn alloc_huge_pages(size: usize) -> Result<*mut u8, std::io::Error> {
+        assert!(size % HUGE_PAGE_SIZE_2MB == 0,
+                "Size must be multiple of 2MB for huge pages");
+
+        let ptr = mmap(
+            null_mut(),
+            size,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | MAP_HUGE_2MB,
+            -1,
+            0,
+        );
+
+        if ptr == MAP_FAILED {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(ptr as *mut u8)
+        }
+    }
+
+    /// Free memory allocated with alloc_huge_pages
+    pub unsafe fn free_huge_pages(ptr: *mut u8, size: usize) {
+        munmap(ptr as *mut c_void, size);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use huge_pages::*;
+```
+
+**SHM WITH HUGE PAGES:**
+
+For shared memory, use `SHM_HUGETLB` flag:
+
+```rust
+#[cfg(target_os = "linux")]
+pub fn create_shm_huge(name: &str, size: usize) -> Result<Shmem, Error> {
+    use libc::{shm_open, ftruncate, mmap, O_CREAT, O_RDWR, S_IRUSR, S_IWUSR,
+               PROT_READ, PROT_WRITE, MAP_SHARED};
+
+    let size = align_to_huge_page(size);
+
+    unsafe {
+        // Create SHM segment
+        let name_c = std::ffi::CString::new(name)?;
+        let fd = shm_open(name_c.as_ptr(), O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+
+        // Set size
+        if ftruncate(fd, size as i64) < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+
+        // Map with huge pages
+        let ptr = mmap(
+            std::ptr::null_mut(),
+            size,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED | libc::MAP_HUGETLB,
+            fd,
+            0,
+        );
+
+        if ptr == libc::MAP_FAILED {
+            // Fall back to regular pages if huge pages not available
+            let ptr = mmap(
+                std::ptr::null_mut(),
+                size,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                fd,
+                0,
+            );
+            if ptr == libc::MAP_FAILED {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            eprintln!("Warning: Huge pages not available, using regular pages");
+        }
+
+        Ok(Shmem { ptr, size, fd, owns: true })
+    }
+}
+
+#[inline]
+const fn align_to_huge_page(size: usize) -> usize {
+    const HUGE_PAGE_SIZE: usize = 2 * 1024 * 1024;  // 2MB
+    (size + HUGE_PAGE_SIZE - 1) & !(HUGE_PAGE_SIZE - 1)
+}
+```
+
+
+13.4 MEMORY PREFETCHING
+-----------------------
+
+For predictable access patterns, prefetch data before it's needed:
+
+```rust
+use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0, _MM_HINT_NTA};
+
+/// Prefetch data into L1 cache (temporal - expect to use again)
+#[inline(always)]
+pub unsafe fn prefetch_read(ptr: *const u8) {
+    _mm_prefetch(ptr as *const i8, _MM_HINT_T0);
+}
+
+/// Prefetch data for streaming (non-temporal - use once)
+#[inline(always)]
+pub unsafe fn prefetch_read_once(ptr: *const u8) {
+    _mm_prefetch(ptr as *const i8, _MM_HINT_NTA);
+}
+
+/// Prefetch next cache line when processing ring buffer
+#[inline(always)]
+pub fn process_with_prefetch(&self, slot: usize) -> f64 {
+    // Prefetch NEXT slot while processing current
+    let next_slot = (slot + 1) & self.mask;
+    unsafe {
+        prefetch_read(self.prices.add(next_slot) as *const u8);
+    }
+
+    // Process current slot
+    unsafe { *self.prices.add(slot) }
+}
+```
+
+
+13.5 MEMORY ORDERING AND BARRIERS
+---------------------------------
+
+**Ordering Costs:**
+
+| Ordering         | x86-64 cost | ARM cost    | Use case                    |
+|------------------|-------------|-------------|------------------------------|
+| Relaxed          | 0 cycles    | 0 cycles    | Statistics, diagnostics      |
+| Acquire          | 0 cycles*   | Barrier     | Reading after cursor check   |
+| Release          | 0 cycles*   | Barrier     | Publishing data              |
+| AcqRel           | 0 cycles*   | 2 barriers  | fetch_add on cursors         |
+| SeqCst           | mfence      | 2 barriers  | AVOID unless necessary       |
+
+*x86-64 provides acquire/release semantics on most operations for free
+
+**Correct Usage in Ring Buffers:**
+
+```rust
+impl RingBuffer {
+    /// Producer: publish data
+    #[inline(always)]
+    pub fn publish(&self, data: f64) {
+        let slot = self.producer_cursor.load(Ordering::Relaxed);
+        let idx = (slot as usize) & self.mask;
+
+        // Write data (no ordering needed - happens before Release below)
+        unsafe { *self.data.add(idx) = data; }
+
+        // Release: makes data visible to consumers
+        self.producer_cursor.store(slot + 1, Ordering::Release);
+    }
+
+    /// Consumer: read data
+    #[inline(always)]
+    pub fn consume(&self) -> Option<f64> {
+        // Acquire: sees all writes before producer's Release
+        let producer_seq = self.producer_cursor.load(Ordering::Acquire);
+        let consumer_seq = self.consumer_cursor.load(Ordering::Relaxed);
+
+        if consumer_seq >= producer_seq {
+            return None;  // No new data
+        }
+
+        let idx = (consumer_seq as usize) & self.mask;
+        let data = unsafe { *self.data.add(idx) };
+
+        // Update consumer cursor (Relaxed is fine - only this thread writes)
+        self.consumer_cursor.store(consumer_seq + 1, Ordering::Relaxed);
+
+        Some(data)
+    }
+}
+```
+
+
+13.6 NUMA CONSIDERATIONS
+------------------------
+
+On multi-socket systems, memory access latency depends on which CPU socket
+the memory is allocated on:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         NUMA TOPOLOGY                                       │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  Socket 0                          Socket 1                                 │
+│  ┌────────────────────┐           ┌────────────────────┐                   │
+│  │ Core 0  Core 1     │           │ Core 8   Core 9    │                   │
+│  │ Core 2  Core 3     │           │ Core 10  Core 11   │                   │
+│  │ Core 4  Core 5     │           │ Core 12  Core 13   │                   │
+│  │ Core 6  Core 7     │           │ Core 14  Core 15   │                   │
+│  └─────────┬──────────┘           └─────────┬──────────┘                   │
+│            │                                │                               │
+│            v                                v                               │
+│    ┌───────────────┐              ┌───────────────┐                        │
+│    │ RAM 0 (local) │              │ RAM 1 (local) │                        │
+│    │ ~80 ns access │              │ ~80 ns access │                        │
+│    └───────────────┘              └───────────────┘                        │
+│            │                                │                               │
+│            └────────── QPI/UPI ─────────────┘                               │
+│                     (~40 ns extra)                                          │
+│                                                                             │
+│  Access from Core 0 to RAM 1: 80 + 40 = 120 ns (50% slower)                │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+**NUMA-AWARE ALLOCATION:**
+
+```rust
+#[cfg(target_os = "linux")]
+pub fn alloc_on_node(size: usize, node: i32) -> Result<*mut u8, Error> {
+    use libc::{mmap, mbind, MPOL_BIND, MAP_ANONYMOUS, MAP_PRIVATE,
+               PROT_READ, PROT_WRITE};
+
+    unsafe {
+        // Allocate memory
+        let ptr = mmap(
+            std::ptr::null_mut(),
+            size,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        );
+
+        if ptr == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error().into());
+        }
+
+        // Bind to specific NUMA node
+        let nodemask: u64 = 1 << node;
+        if mbind(
+            ptr,
+            size,
+            MPOL_BIND,
+            &nodemask as *const u64,
+            64,
+            0,
+        ) < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+
+        Ok(ptr as *mut u8)
+    }
+}
+```
+
+**BEST PRACTICE:**
+
+Pin processes to cores AND allocate their SHM on the same NUMA node:
+
+```rust
+pub fn setup_numa_optimal(core: usize) -> Result<(), Error> {
+    // 1. Pin to CPU core
+    core_affinity::set_for_current(CoreId { id: core });
+
+    // 2. Get NUMA node for this core
+    let node = get_numa_node_for_core(core)?;
+
+    // 3. Set memory policy for this thread
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let nodemask: u64 = 1 << node;
+        libc::set_mempolicy(libc::MPOL_BIND, &nodemask, 64);
+    }
+
+    Ok(())
+}
+```
+
+
+13.7 OPTIMIZATION CHECKLIST
+---------------------------
+
+Use this checklist for every SHM ring buffer implementation:
+
+CACHE-LINE ALIGNMENT
+[ ] Producer cursor is on its own 64-byte cache line
+[ ] Consumer cursors are each on their own cache lines (or batched by consumer)
+[ ] Used #[repr(C, align(64))] for critical structures
+[ ] Verified alignment with compile-time assertions
+[ ] No false sharing between producer and consumer hot paths
+
+HUGE PAGES
+[ ] Calculated SHM size aligned to 2MB boundary
+[ ] Implemented huge page allocation with fallback
+[ ] Tested with and without huge pages available
+[ ] Documented huge page requirements in deployment guide
+
+MEMORY ORDERING
+[ ] Used Ordering::Release for publishing data
+[ ] Used Ordering::Acquire for reading cursors that guard data
+[ ] Used Ordering::Relaxed for statistics and diagnostics
+[ ] Avoided Ordering::SeqCst unless absolutely necessary
+[ ] Verified no data races with MIRI or ThreadSanitizer
+
+PREFETCHING
+[ ] Identified sequential access patterns
+[ ] Added prefetch hints for ring buffer iteration
+[ ] Benchmarked with and without prefetching
+[ ] Used non-temporal hints for streaming data
+
+NUMA
+[ ] Documented which NUMA node each process should use
+[ ] Allocated SHM on the same NUMA node as the producer
+[ ] Pinned processes to cores on their NUMA node
+[ ] Tested on multi-socket systems if applicable
+
+
+================================================================================
+ACKNOWLEDGMENT REQUIREMENT
+================================================================================
+
+Before starting ANY Rust implementation task, you MUST acknowledge this document
+by stating:
+
+"I HAVE READ THE RUST INFRASTRUCTURE REWRITE INSTRUCTIONS AND WILL FOLLOW THE
+10-STEP TEST-DRIVEN DEVELOPMENT WORKFLOW."
+
+Then list the specific steps you will take for the current task.
+
+CRITICAL REMINDER: Step 9 (Python-Rust Output Equivalence) is NON-NEGOTIABLE.
+You MUST verify that the Rust implementation produces IDENTICAL output to
+the Python implementation before marking any rewrite as complete.
+
+================================================================================
+END OF INSTRUCTIONS
+================================================================================

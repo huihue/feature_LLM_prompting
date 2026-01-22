@@ -1,0 +1,3036 @@
+STREAMING OPERATOR INSTRUCTIONS - RUST HFT SYSTEM
+==================================================
+v1.0 2025-12-08: Initial Rust-specific streaming operator instructions
+                 Adapted from Python v1.6, optimized for extreme Rust performance
+Rationale: Systematize patterns for O(1) streaming transformations in Rust
+           with zero-allocation hot paths and cache-friendly memory layouts
+
+READ EVERY LINE BEFORE BUILDING A STREAMING OPERATOR IN RUST
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+1. PHILOSOPHY: STREAMING ALGORITHMS FOR O(1) UPDATES
+   1.5 MANDATORY: PATTERN A INTERNAL PULL ARCHITECTURE (CRITICAL)
+   1.6 MANDATORY: STATE PERSISTENCE FOR TEMPORAL OPERATORS
+2. TYPES OF STREAMING OPERATORS
+3. DESIGN CHECKLIST: BEFORE WRITING CODE
+4. CHOOSING THE RIGHT ALGORITHM
+5. GENERIC VS SPECIFIC OPERATORS
+6. OPERATOR NAMING CONVENTIONS (MANDATORY)
+7. CORE DATA STRUCTURES (RUST-OPTIMIZED)
+8. STANDARD IMPLEMENTATION PATTERN
+9. TIME-BASED WINDOWING
+10. CAPACITY OVERFLOW HANDLING
+11. TIMESTAMP SCALING
+12. STATE PERSISTENCE (RUST IMPLEMENTATION)
+13. TESTING REQUIREMENTS
+14. PERFORMANCE TARGETS (RUST-SPECIFIC)
+15. COMMON PATTERNS LIBRARY
+16. ANTI-PATTERNS TO AVOID
+17. COMPLETE IMPLEMENTATION CHECKLIST
+18. DYNAMIC PARAMETER UPDATES
+19. RUST-SPECIFIC OPTIMIZATIONS
+
+================================================================================
+1. PHILOSOPHY: STREAMING ALGORITHMS FOR O(1) UPDATES
+================================================================================
+
+PURPOSE:
+Streaming operators transform upstream data into derived time series. We need
+EXTREMELY performant operators that achieve O(1) transformations through
+intelligent use of streaming/online algorithms.
+
+KEY PRINCIPLE:
+"Never recompute what you can update incrementally."
+
+EXAMPLES:
+- BAD:  Compute mean by summing all values in window each time
+- GOOD: Maintain running sum, add new value, subtract evicted value
+
+- BAD:  Compute max by iterating window each time
+- GOOD: Maintain monotonic deque for O(1) max lookup
+
+WHY THIS MATTERS:
+In HFT, we process millions of events per second. A naive O(n) algorithm
+becomes a bottleneck instantly. O(1) or O(log n) algorithms are mandatory.
+
+RUST ADVANTAGE:
+- Zero-cost abstractions enable clean code without performance penalty
+- Compile-time guarantees prevent runtime errors in hot paths
+- SIMD auto-vectorization for simple loops
+- No GIL, no GC pauses - predictable latency
+
+--------------------------------------------------------------------------------
+1.5 MANDATORY: PATTERN A INTERNAL PULL ARCHITECTURE (CRITICAL)
+--------------------------------------------------------------------------------
+
+# v1.0 2025-12-08: FULL UNIFICATION MANDATE - ALL nodes must use Pattern A, NO EXCEPTIONS
+# Rationale: Ensure all operators conform to SHM DAG architecture with proper
+#            upstream ownership, internal poll(), and is_ready propagation
+
+**FULL COHERENCE. FULL COMPLIANCE. FULL UNIFICATION.**
+
+**ALL streaming nodes MUST use Pattern A (Internal Pull) architecture. NO EXCEPTIONS.**
+- ALL streaming operators (`streaming/operators/`)
+- ALL streaming aggregators (`streaming/aggregators/`)
+- ALL streaming reducers (`streaming/reducers/`)
+- ALL streaming models (`streaming/models/`) that consume upstream SHMs
+
+**Pattern B (External Push) is FORBIDDEN and must NOT be used in ANY code.**
+
+For full details, see `instructions/unifying_api_instructions.txt` Section 1.3.
+
+### Pattern A: Internal Pull (CORRECT - MANDATORY)
+
+Pattern A operators OWN their upstream consumers and PULL data internally:
+
+```rust
+use std::collections::HashMap;
+
+pub struct PatternAProducer {
+    /// Owns upstream consumer connections
+    upstream_consumers: HashMap<String, Box<dyn UpstreamConsumer>>,
+    // ... other fields
+}
+
+impl PatternAProducer {
+    /// Factory method: create() attaches to upstreams.
+    pub fn create(
+        name: &str,
+        symbols: &[String],
+        upstream_pattern: &str,
+        // ... other params
+    ) -> Result<Self, Error> {
+        let mut producer = Self::new(name)?;
+        producer.attach_to_upstreams(symbols, upstream_pattern)?;
+        Ok(producer)
+    }
+
+    fn attach_to_upstreams(
+        &mut self,
+        symbols: &[String],
+        upstream_pattern: &str,
+    ) -> Result<(), Error> {
+        for symbol in symbols {
+            let shm_name = upstream_pattern.replace("{symbol}", symbol);
+            let consumer = UpstreamConsumer::attach(&shm_name)?;
+            self.upstream_consumers.insert(symbol.clone(), Box::new(consumer));
+        }
+        Ok(())
+    }
+
+    /// Poll all upstreams and process new data internally.
+    /// NO DATA PARAMETERS - pulls from upstreams internally.
+    pub fn poll(&mut self, only_poll_ready_symbols: bool) {
+        for (symbol, consumer) in &mut self.upstream_consumers {
+            let result = consumer.get(symbol);
+
+            // Internal is_ready check
+            if only_poll_ready_symbols && !result.is_ready {
+                continue;
+            }
+
+            self.process(symbol, &result);
+        }
+    }
+}
+```
+
+**Pattern A Characteristics:**
+- Producer has `upstream_consumers: HashMap<String, Box<dyn Consumer>>` - OWNS connections
+- `poll()` method has NO data parameters - pulls from upstreams internally
+- `attach_to_upstreams()` method during `create()`
+- Uses `upstream_pattern` parameter for upstream SHM naming
+- Internal `is_ready` check with `only_poll_ready_symbols` parameter (default=true)
+
+### Pattern B: External Push (FORBIDDEN)
+
+```rust
+// ❌ FORBIDDEN - DO NOT USE THIS PATTERN
+pub struct PatternBProducer {
+    // No upstream_consumers
+}
+
+impl PatternBProducer {
+    // WRONG: external push
+    pub fn poll(&mut self, symbol: &str, input_view: &ViewDict) {
+        self.process(symbol, input_view);
+    }
+
+    // WRONG: caller pushes all views
+    pub fn poll_all(&mut self, views: &HashMap<String, ViewDict>) {
+        for (symbol, view) in views {
+            self.process(symbol, view);
+        }
+    }
+}
+```
+
+**If you encounter Pattern B code, it MUST be migrated to Pattern A immediately.**
+There are NO EXCEPTIONS to the Pattern A requirement.
+
+--------------------------------------------------------------------------------
+1.6 MANDATORY: STATE PERSISTENCE FOR TEMPORAL OPERATORS
+--------------------------------------------------------------------------------
+
+# v1.0 2025-12-08: Mandatory state persistence requirement for Rust operators
+# Rationale: All long-running operators must persist state for restart resilience
+
+**ALL streaming operators with temporal state MUST implement state persistence.**
+
+Before implementing state persistence, you MUST read:
+`instructions/state_persistence_instructions.txt` (if exists, otherwise adapt Python version)
+
+**Which Operators Need State Persistence:**
+
+| Operator Type | State Persistence Required |
+|---------------|---------------------------|
+| Time-windowed aggregators (OHLC, VWAP, Flows, Moments) | **YES** |
+| Time-windowed operators (time_series_*, tumbling_time_filter) | **YES** |
+| Stateless operators (unary, binary, truncates) | NO |
+| Reducers (TOB, Top-N) | Optional |
+
+**Rust Implementation Requirements:**
+- Use `bincode` or `serde` for serialization
+- Atomic writes with temp file + `std::fs::rename`
+- Background thread with `tokio` or `std::thread`
+- Graceful shutdown via `tokio::signal` or `ctrlc` crate
+- CRC32/64 checksums for corruption detection
+
+================================================================================
+2. TYPES OF STREAMING OPERATORS
+================================================================================
+
+2.1 AGGREGATORS (Temporal State)
+--------------------------------
+Aggregate data over TIME WINDOWS (e.g., last 60 seconds).
+
+Characteristics:
+- Maintain FIFO queue of events in window
+- Time-based eviction (old events drop out)
+- Running statistics updated incrementally
+- Examples: OHLC, VWAP, moments, EMA, flows
+
+Data structures:
+- FIFO ring buffer for events in window
+- Running state (sums, counts, deques)
+- Per-event timestamps for eviction
+
+Rust optimization:
+- Use `Vec` with pre-allocated capacity (NOT VecDeque for cache locality)
+- Manual wraparound indexing with bitwise AND
+- `#[repr(C)]` for cache-line alignment
+
+2.2 REDUCERS (Stateless Temporal)
+---------------------------------
+Transform snapshots into features WITHOUT temporal aggregation.
+
+Characteristics:
+- Process each snapshot independently
+- May have sliding window for smoothing
+- No explicit time-based eviction
+- Examples: TOB features, Top-N orderbook features, spread
+
+Data structures:
+- Minimal FIFO for smoothing (if needed)
+- Direct computation from latest snapshot
+
+Rust optimization:
+- Zero allocations in hot path
+- SIMD-friendly array layouts
+- Inline small functions
+
+2.3 OPERATORS (Generic Transformations)
+---------------------------------------
+Apply mathematical transformations to ANY upstream field.
+
+Characteristics:
+- Use field registries for dynamic upstream connection
+- Generalize across data types (TOB, OHLC, trades)
+- Parametrized by value_field, timestamp_field
+- Examples: moments, EMA, rolling Z-score
+
+Rust optimization:
+- Generic over array types with `AsRef<[T]>`
+- Monomorphization produces specialized code
+- Zero runtime dispatch overhead
+
+2.4 MODELS (ML Inference)
+-------------------------
+Online learning models that produce predictions.
+
+Characteristics:
+- Incremental model updates
+- Prediction output to SHM
+- Feature extraction from multiple upstreams
+- Examples: ARF, Mondrian forest, online SGD, MLP
+
+Rust optimization:
+- Use `ndarray` for matrix operations
+- Consider `faer` for ultra-fast linear algebra
+- BLAS/LAPACK bindings for complex models
+
+================================================================================
+3. DESIGN CHECKLIST: BEFORE WRITING CODE
+================================================================================
+
+STEP 1: DEFINE THE OPERATOR
+[ ] What is the mathematical operation?
+[ ] What are the inputs? (fields, symbols, upstreams)
+[ ] What are the outputs? (computed fields)
+[ ] Is this an aggregator, reducer, operator, or model?
+
+STEP 2: ANALYZE COMPLEXITY
+[ ] What is the naive complexity? O(n)? O(n^2)?
+[ ] Can we achieve O(1) with proper data structures?
+[ ] If not O(1), can we achieve O(log n)?
+[ ] What streaming algorithm exists for this problem?
+
+STEP 3: IDENTIFY DATA STRUCTURES
+[ ] Do we need a FIFO for windowing?
+[ ] Do we need monotonic deques for min/max?
+[ ] Do we need running sums/moments?
+[ ] Do we need auxiliary state (counters, flags)?
+
+STEP 4: WINDOW CHARACTERISTICS
+[ ] Is this time-based or count-based windowing?
+[ ] What is the typical window size? (60s, 1000 events)
+[ ] Do we need tumbling or sliding windows?
+[ ] How do we handle capacity overflow?
+
+STEP 5: GENERIC OR SPECIFIC?
+[ ] Should this work on ANY upstream field? (generic)
+[ ] Or does it need specific upstream structure? (specific)
+[ ] If generic: which fields are parameterized?
+[ ] If specific: which upstream SHM type do we require?
+
+STEP 6: STATE PERSISTENCE
+[ ] Is this a long-running operator? (hours/days)
+[ ] Do we need to recover state after restart?
+[ ] What state must be persisted? (FIFO, running stats)
+[ ] How often should we save state?
+
+STEP 7: RUST-SPECIFIC CONSIDERATIONS
+[ ] Can we avoid allocations entirely?
+[ ] Can we use stack arrays (`arrayvec`)?
+[ ] Do we need interior mutability (`UnsafeCell`, `Cell`)?
+[ ] Can loops auto-vectorize (SIMD)?
+
+================================================================================
+4. CHOOSING THE RIGHT ALGORITHM
+================================================================================
+
+4.1 PROBLEMS AND ALGORITHMS
+---------------------------
+
+| Problem | Naive | Optimal | Data Structure |
+|---------|-------|---------|----------------|
+| Running mean | O(n) | O(1) | Running sum + count |
+| Running variance | O(n) | O(1) | Welford's algorithm |
+| Sliding window max | O(n) | O(1) amortized | Monotonic decreasing deque |
+| Sliding window min | O(n) | O(1) amortized | Monotonic increasing deque |
+| VWAP | O(n) | O(1) | Running sum(price*vol), sum(vol) |
+| EMA | O(1) | O(1) | Single state variable |
+| Range (high-low) | O(n) | O(1) amortized | Two monotonic deques |
+| Quantiles | O(n log n) | O(log n) | Order statistics tree |
+| Top-K | O(n log n) | O(k log k) | Min-heap of size k |
+
+4.2 COMMON STREAMING ALGORITHMS (RUST IMPLEMENTATIONS)
+------------------------------------------------------
+
+WELFORD'S ONLINE ALGORITHM (Mean, Variance, Std, Skew, Kurtosis)
+Purpose: Compute moments incrementally
+Complexity: O(1) per update
+State: Running sums S1, S2, S3, S4, count n
+
+```rust
+struct Moments {
+    s1: f64,  // Sum of x
+    s2: f64,  // Sum of x^2
+    s3: f64,  // Sum of x^3
+    s4: f64,  // Sum of x^4
+    n: u64,   // Count
+}
+
+impl Moments {
+    #[inline]
+    fn add(&mut self, x: f64) {
+        let x2 = x * x;
+        let x3 = x2 * x;
+        let x4 = x2 * x2;
+        self.s1 += x;
+        self.s2 += x2;
+        self.s3 += x3;
+        self.s4 += x4;
+        self.n += 1;
+    }
+
+    #[inline]
+    fn remove(&mut self, x: f64) {
+        let x2 = x * x;
+        let x3 = x2 * x;
+        let x4 = x2 * x2;
+        self.s1 -= x;
+        self.s2 -= x2;
+        self.s3 -= x3;
+        self.s4 -= x4;
+        self.n -= 1;
+    }
+
+    #[inline]
+    fn mean(&self) -> f64 {
+        if self.n == 0 { return f64::NAN; }
+        self.s1 / self.n as f64
+    }
+
+    #[inline]
+    fn variance(&self) -> f64 {
+        if self.n == 0 { return f64::NAN; }
+        let n = self.n as f64;
+        let mean = self.s1 / n;
+        let e2 = self.s2 / n;
+        e2 - mean * mean
+    }
+}
+```
+
+MONOTONIC DEQUE (Min/Max in Sliding Window)
+Purpose: Maintain min or max with O(1) lookup
+Complexity: O(1) amortized per update
+
+```rust
+struct MonotonicDeque {
+    /// Indices into FIFO, maintained in monotonic order
+    ids: Vec<u64>,
+    head: usize,
+    tail: usize,
+}
+
+impl MonotonicDeque {
+    #[inline]
+    fn push_max(&mut self, id: u64, value: f64, fifo_values: &[f64], mask: u64) {
+        // Remove smaller values from tail (they'll never be max)
+        while self.tail > self.head {
+            let last_id = self.ids[self.tail - 1];
+            let last_val = fifo_values[(last_id & mask) as usize];
+            if last_val >= value {
+                break;
+            }
+            self.tail -= 1;
+        }
+        self.ids[self.tail] = id;
+        self.tail += 1;
+    }
+
+    #[inline]
+    fn evict_if_match(&mut self, evicted_id: u64) {
+        if self.tail > self.head && self.ids[self.head] == evicted_id {
+            self.head += 1;
+        }
+    }
+
+    #[inline]
+    fn get_max(&self, fifo_values: &[f64], mask: u64) -> Option<f64> {
+        if self.tail > self.head {
+            let max_id = self.ids[self.head];
+            Some(fifo_values[(max_id & mask) as usize])
+        } else {
+            None
+        }
+    }
+}
+```
+
+EXPONENTIAL MOVING AVERAGE
+Purpose: Weighted average favoring recent values
+Complexity: O(1) per update
+
+```rust
+struct Ema {
+    value: f64,
+    alpha: f64,
+    initialized: bool,
+}
+
+impl Ema {
+    #[inline]
+    fn update(&mut self, x: f64) {
+        if !self.initialized {
+            self.value = x;
+            self.initialized = true;
+        } else {
+            self.value = self.alpha * x + (1.0 - self.alpha) * self.value;
+        }
+    }
+}
+```
+
+4.3 DECISION TREE FOR ALGORITHM SELECTION
+----------------------------------------
+
+Your operator computes:
+├─> Simple statistics (mean, sum, count, VWAP)
+│   └─> Use running sums/counts (O(1))
+├─> Variance, skew, kurtosis
+│   └─> Use Welford's algorithm (O(1))
+├─> Min/Max over window
+│   └─> Use monotonic deque (O(1) amortized)
+├─> Range (high - low)
+│   └─> Use two monotonic deques (O(1) amortized)
+├─> Exponentially weighted statistics
+│   └─> Use EMA update rule (O(1))
+├─> Quantiles or percentiles
+│   └─> Use order statistics tree (O(log n))
+│       WARNING: This is expensive. Consider approximations.
+├─> Top-K elements
+│   └─> Use min-heap of size k (O(log k))
+└─> Custom computation
+    └─> Analyze carefully. Can you maintain auxiliary state for O(1)?
+
+================================================================================
+5. GENERIC VS SPECIFIC OPERATORS
+================================================================================
+
+5.1 GENERIC OPERATORS (Field Registry Based)
+--------------------------------------------
+
+USE WHEN:
+- The operation is mathematical/statistical
+- It can work on ANY numeric field
+- No hardcoded upstream structure required
+
+EXAMPLES:
+- Moments (mean, std, skew, kurtosis)
+- EMA
+- Rolling Z-score
+- Autocorrelation
+
+IMPLEMENTATION:
+- Accept value_field, timestamp_field as parameters
+- Use magic bytes + field registry to discover upstream
+- Generic over numeric types where possible
+- No hardcoded upstream Consumer types
+
+PATTERN:
+```rust
+let producer = MomentsProducer::create(
+    "moments_tob_bid",
+    &["BTCUSDT".to_string()],
+    "tob_{symbol}",
+    "bid_price",      // Generic field
+    "event_ts",
+    60000,
+)?;
+```
+
+ADVANTAGES:
+- Reusable across all upstream types
+- Self-describing via field registries
+- Easy to chain operators
+
+DISADVANTAGES:
+- Slightly more complex implementation
+- Runtime field discovery overhead (one-time at startup)
+
+5.2 SPECIFIC OPERATORS (Hardcoded Upstream)
+-------------------------------------------
+
+USE WHEN:
+- The operation requires specific upstream structure
+- You need multiple related fields simultaneously
+- Performance is critical (avoid registry lookup)
+
+EXAMPLES:
+- OHLC (needs trades: price, timestamp)
+- Orderbook imbalance (needs bid_price, ask_price, bid_qty, ask_qty)
+- Trade flow toxicity (needs trades: price, quantity, side)
+
+IMPLEMENTATION:
+- Import specific upstream Consumer type
+- Hardcode field names
+- Direct array access
+
+PATTERN:
+```rust
+let producer = OhlcAggregatorProducer::create(
+    "ohlc",
+    &["BTCUSDT".to_string()],
+    "trades_{symbol}",  // Expects SharedTradesHeader
+    60000,
+)?;
+```
+
+ADVANTAGES:
+- Simpler implementation
+- Faster (no registry lookup)
+- Type-safe field access
+
+DISADVANTAGES:
+- Only works with specific upstream
+- Less reusable
+
+5.3 CHOOSING BETWEEN GENERIC AND SPECIFIC
+-----------------------------------------
+
+Decision flowchart:
+Does your operator need multiple related fields?
+├─> YES: Use specific operator (e.g., OHLC needs open/high/low/close relationship)
+└─> NO: Continue
+    Does your operator work on a single numeric field?
+    ├─> YES: Use generic operator (e.g., moments on any field)
+    └─> NO: Use specific operator
+
+RULE OF THUMB:
+If in doubt, start specific. Generalize later if needed.
+
+================================================================================
+6. OPERATOR NAMING CONVENTIONS (MANDATORY)
+================================================================================
+
+# v1.0 2025-12-08: Rust naming conventions adapted from Python v1.2
+# Rationale: Ensure consistency across all streaming operators
+
+ALL streaming operators MUST follow these naming conventions. Non-compliance will
+cause integration issues with downstream consumers and the TTF (TumblingTimeFilter).
+
+6.1 PARAMETER NAMING STANDARD: result_key (NOT result_name)
+-----------------------------------------------------------
+
+**MANDATORY**: All operators MUST use `result_key` as the parameter name for specifying
+the output field name. Do NOT use `result_name` or any other variant.
+
+**MANDATORY**: `result_key` is ALWAYS a REQUIRED parameter. It must NEVER be optional
+or have a default value. The caller must explicitly specify the output field name.
+
+✅ CORRECT:
+```rust
+let producer = UnaryArithmeticProducer::create(
+    "abs_price",
+    &["BTCUSDT".to_string()],
+    "tob_{symbol}",
+    "bid_price",
+    UnaryOp::Abs,
+    "abs_bid_price",  // Correct: result_key
+)?;
+```
+
+❌ WRONG:
+```rust
+let producer = NumberArithmeticProducer::create(
+    // ...
+    "scaled_price",  // WRONG: Should have parameter name result_key
+)?;
+```
+
+6.2 INPUT KEY NAMING: NO _view SUFFIX
+-------------------------------------
+
+**MANDATORY**: All input key parameters (`input_key`, `left_key`, `right_key`) MUST be
+specified WITHOUT the `_view` suffix. The operator adds `_view` internally when
+accessing the upstream consumer's output dict.
+
+✅ CORRECT:
+```rust
+// Unary operator - single input
+let producer = UnaryArithmeticProducer::create(
+    "abs_bid",
+    &symbols,
+    "tob_{symbol}",
+    "bid_price",    // Correct: no _view suffix
+    UnaryOp::Abs,
+    "abs_bid",
+)?;
+
+// Binary operator - two inputs
+let producer = BinaryArithmeticProducer::create(
+    "spread",
+    &symbols,
+    "tob_{symbol}",
+    "bid_price",    // Correct: no _view suffix
+    "ask_price",    // Correct: no _view suffix
+    BinaryOp::Sub,
+    "spread",
+)?;
+```
+
+❌ WRONG:
+```rust
+let producer = UnaryArithmeticProducer::create(
+    "abs_bid",
+    &symbols,
+    "tob_{symbol}",
+    "bid_price_view",  // WRONG: _view suffix not allowed
+    UnaryOp::Abs,
+    "abs_bid",
+)?;
+```
+
+**WHY**: The operator internally constructs the view key:
+```rust
+// Inside operator implementation:
+let value_view_key = format!("{}_view", input_key);  // e.g., "bid_price_view"
+let value_array = upstream_result.get(&value_view_key)?;
+```
+
+This ensures consistency: users specify field names, operators handle internal details.
+
+6.3 CONSUMER READINESS METHODS (MANDATORY)
+------------------------------------------
+
+**MANDATORY**: ALL Consumer types MUST implement these two methods:
+
+```rust
+impl XxxConsumer {
+    /// Check if a specific symbol has data available.
+    ///
+    /// For stateless nodes: Returns true when producer_cursor >= 0
+    /// For windowed nodes: Returns true when window_ms has elapsed since first_event_ts
+    pub fn is_symbol_ready(&self, symbol: &str) -> Result<bool, Error> {
+        let sym_idx = self.symbol_to_idx.get(symbol)
+            .ok_or(Error::UnknownSymbol)?;
+
+        let prod_cursor = unsafe {
+            (*self.producer_cursors.add(*sym_idx)).load(Ordering::Acquire)
+        };
+
+        Ok(prod_cursor >= 0)  // Stateless pattern; windowed nodes check is_ready array
+    }
+
+    /// Check if ALL symbols have data available.
+    pub fn all_symbols_ready(&self) -> bool {
+        for i in 0..self.num_symbols {
+            let prod_cursor = unsafe {
+                (*self.producer_cursors.add(i)).load(Ordering::Acquire)
+            };
+            if prod_cursor < 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+```
+
+**WHY**: Strategies and downstream nodes need to check readiness without calling `get()`.
+These methods are pure status checks that do NOT advance cursors.
+
+6.4 SUMMARY TABLE: PARAMETER NAMING
+-----------------------------------
+
+| Parameter | Purpose | Required | Example Value |
+|-----------|---------|----------|---------------|
+| `input_key` | Single input field (no _view) | Yes | `"bid_price"` |
+| `left_key` | Left operand for binary ops (no _view) | Yes | `"bid_price"` |
+| `right_key` | Right operand for binary ops (no _view) | Yes | `"ask_price"` |
+| `result_key` | Output field name (NOT result_name) | **ALWAYS** | `"spread"` |
+| `timestamp_key` | Timestamp field (no _view) | Yes | `"event_ts"` |
+| `value_field` | Generic value field (no _view) | Yes | `"price"` |
+
+**NOTE**: `result_key` has NO default value. Callers MUST explicitly specify it.
+
+6.5 only_poll_ready_symbols PARAMETER (MANDATORY FOR poll())
+------------------------------------------------------------
+
+# v1.0 2025-12-08: Added only_poll_ready_symbols requirement for poll()
+# Rationale: Prevent processing/persisting data for symbols where upstream is_ready=False
+
+**MANDATORY**: All operators with `poll()` methods MUST include the `only_poll_ready_symbols`
+parameter with default value `true`.
+
+**Purpose:**
+When `only_poll_ready_symbols=true` (default), `poll()` skips symbols where the upstream
+view has `is_ready=false`. This cascades readiness checks through the DAG, preventing:
+
+1. Processing zeros/garbage from uninitialized SHM regions
+2. Persisting warm-up data that isn't representative
+3. Wasted computation on data downstream nodes will also skip
+
+**Implementation Pattern:**
+
+```rust
+impl PatternAProducer {
+    /// Process all symbols at once.
+    ///
+    /// # Arguments
+    /// * `only_poll_ready_symbols` - If true (default), skip symbols where is_ready=false.
+    pub fn poll(&mut self, only_poll_ready_symbols: bool) {
+        for (symbol, consumer) in &mut self.upstream_consumers {
+            let result = consumer.get(symbol);
+
+            // Skip unready symbols if only_poll_ready_symbols=true
+            if only_poll_ready_symbols && !result.is_ready {
+                continue;
+            }
+
+            self.process_internal(symbol, &result);
+        }
+    }
+}
+```
+
+**Default Behavior:**
+- `only_poll_ready_symbols=true`: Safe default that prevents processing unready data
+- `only_poll_ready_symbols=false`: For debugging, forces processing all symbols
+
+See also: `unifying_api_instructions.txt` Section 4.10 for detailed documentation.
+
+================================================================================
+7. CORE DATA STRUCTURES (RUST-OPTIMIZED)
+================================================================================
+
+7.1 FIFO RING BUFFER (Sliding Window Storage)
+---------------------------------------------
+
+PURPOSE:
+Store events in time-ordered window for eviction and lookups.
+
+RUST STRUCTURE:
+```rust
+/// Per-symbol metadata for FIFO management
+#[repr(C)]
+struct SymbolMetadata {
+    fifo_head: u64,       // Index of oldest event
+    fifo_tail: u64,       // Index where next event goes
+    fifo_count: u64,      // Number of events in FIFO
+    next_identity: u64,   // Monotonic ID for deque tracking
+}
+
+/// Structure-of-Arrays layout for cache efficiency
+struct FifoArrays {
+    ids: Vec<u64>,       // Event identities [capacity]
+    values: Vec<f64>,    // Event values [capacity]
+    timestamps: Vec<i64>, // Event timestamps [capacity]
+    capacity: u64,
+    mask: u64,           // capacity - 1
+}
+```
+
+OPERATIONS:
+Add event:
+```rust
+#[inline]
+fn fifo_add(&mut self, sym: &mut SymbolMetadata, x: f64, ts: i64) {
+    let pos = (sym.fifo_tail & self.mask) as usize;
+    self.ids[pos] = sym.next_identity;
+    self.values[pos] = x;
+    self.timestamps[pos] = ts;
+    sym.fifo_tail += 1;
+    sym.fifo_count += 1;
+    sym.next_identity += 1;
+}
+```
+
+Evict oldest:
+```rust
+#[inline]
+fn fifo_evict(&mut self, sym: &mut SymbolMetadata) -> (u64, f64, i64) {
+    let pos = (sym.fifo_head & self.mask) as usize;
+    let id = self.ids[pos];
+    let x = self.values[pos];
+    let ts = self.timestamps[pos];
+    sym.fifo_head += 1;
+    sym.fifo_count -= 1;
+    (id, x, ts)
+}
+```
+
+SIZING:
+fifo_capacity should be:
+- Power of 2 (for bitwise masking)
+- Large enough to hold max expected window
+- Typically: window_ms / avg_event_interval_ms * 2 (safety factor)
+
+RUST OPTIMIZATION:
+- Use `Vec::with_capacity()` to pre-allocate
+- Never use `VecDeque` - manual wraparound is faster
+- Mark hot functions `#[inline]`
+- Consider `#[repr(align(64))]` for cache-line alignment
+
+7.2 MONOTONIC DEQUE (O(1) Min/Max)
+----------------------------------
+
+PURPOSE:
+Maintain min or max over sliding window with O(1) lookup.
+
+RUST STRUCTURE:
+```rust
+#[repr(C)]
+struct SymbolMetadata {
+    max_head: u64,    // Index of oldest max candidate
+    max_tail: u64,    // Index where next candidate goes
+    max_count: u64,   // Number of max candidates
+    min_head: u64,
+    min_tail: u64,
+    min_count: u64,
+}
+
+struct MonotonicDeques {
+    max_ids: Vec<u64>,  // IDs in decreasing order [capacity]
+    min_ids: Vec<u64>,  // IDs in increasing order [capacity]
+    mask: u64,
+}
+```
+
+INVARIANT:
+Max deque: Values at ID positions are DECREASING from head to tail
+Min deque: Values at ID positions are INCREASING from head to tail
+
+ADD OPERATION (Max):
+```rust
+#[inline]
+fn deque_push_max(&mut self, sym: &mut SymbolMetadata, id: u64, x: f64) {
+    // Pop smaller values from tail (they'll never be max)
+    while sym.max_count > 0 {
+        let last_id = self.max_ids[((sym.max_tail - 1) & self.mask) as usize];
+        let last_val = self.fifo_values[(last_id & self.mask) as usize];
+        if last_val >= x {
+            break;  // Keep this one
+        }
+        sym.max_tail -= 1;
+        sym.max_count -= 1;
+    }
+
+    // Add new value
+    self.max_ids[(sym.max_tail & self.mask) as usize] = id;
+    sym.max_tail += 1;
+    sym.max_count += 1;
+}
+```
+
+EVICT OPERATION (when FIFO evicts):
+```rust
+#[inline]
+fn deque_evict_if_match(&mut self, sym: &mut SymbolMetadata, evicted_id: u64) {
+    if sym.max_count > 0 {
+        let front_id = self.max_ids[(sym.max_head & self.mask) as usize];
+        if front_id == evicted_id {
+            sym.max_head += 1;
+            sym.max_count -= 1;
+        }
+    }
+}
+```
+
+QUERY OPERATION:
+```rust
+#[inline]
+fn deque_get_max(&self, sym: &SymbolMetadata) -> Option<f64> {
+    if sym.max_count > 0 {
+        let max_id = self.max_ids[(sym.max_head & self.mask) as usize];
+        Some(self.fifo_values[(max_id & self.mask) as usize])
+    } else {
+        None
+    }
+}
+```
+
+COMPLEXITY:
+- Add: O(1) amortized (each element pushed/popped at most once)
+- Query: O(1)
+- Evict: O(1)
+
+7.3 RUNNING STATISTICS (Welford's Algorithm)
+--------------------------------------------
+
+PURPOSE:
+Compute mean, variance, skew, kurtosis incrementally.
+
+RUST STRUCTURE:
+```rust
+#[repr(C)]
+struct SymbolMetadata {
+    s1: f64,    // Sum of x
+    s2: f64,    // Sum of x^2
+    s3: f64,    // Sum of x^3
+    s4: f64,    // Sum of x^4
+    n: u64,     // Count
+}
+```
+
+ADD:
+```rust
+#[inline]
+fn moments_add(sym: &mut SymbolMetadata, x: f64) {
+    let x2 = x * x;
+    let x3 = x2 * x;
+    let x4 = x2 * x2;
+    sym.s1 += x;
+    sym.s2 += x2;
+    sym.s3 += x3;
+    sym.s4 += x4;
+    sym.n += 1;
+}
+```
+
+REMOVE:
+```rust
+#[inline]
+fn moments_remove(sym: &mut SymbolMetadata, x: f64) {
+    let x2 = x * x;
+    let x3 = x2 * x;
+    let x4 = x2 * x2;
+    sym.s1 -= x;
+    sym.s2 -= x2;
+    sym.s3 -= x3;
+    sym.s4 -= x4;
+    sym.n -= 1;
+}
+```
+
+COMPUTE:
+```rust
+#[inline]
+fn moments_compute(sym: &SymbolMetadata) -> MomentsResult {
+    if sym.n == 0 {
+        return MomentsResult::default();
+    }
+
+    let n = sym.n as f64;
+    let mean = sym.s1 / n;
+    let e2 = sym.s2 / n;
+    let var = e2 - mean * mean;
+    let std = var.sqrt();
+
+    // Higher moments (skew, kurtosis) computed similarly
+    // See reference implementations
+
+    MomentsResult { mean, std, var, skew: 0.0, kurtosis: 0.0 }
+}
+```
+
+COMPLEXITY: O(1) for all operations
+
+RUST OPTIMIZATION:
+- Use `#[inline(always)]` for hot functions
+- Compiler will auto-vectorize simple loops
+- Consider `f64::mul_add` for FMA instructions
+
+7.4 EXPONENTIAL MOVING AVERAGE
+------------------------------
+
+PURPOSE:
+Weighted average favoring recent values.
+
+RUST STRUCTURE:
+```rust
+#[repr(C)]
+struct SymbolMetadata {
+    ema_value: f64,
+    ema_initialized: bool,
+}
+```
+
+UPDATE:
+```rust
+#[inline]
+fn ema_update(sym: &mut SymbolMetadata, x: f64, alpha: f64) {
+    if !sym.ema_initialized {
+        sym.ema_value = x;
+        sym.ema_initialized = true;
+    } else {
+        sym.ema_value = alpha.mul_add(x, (1.0 - alpha) * sym.ema_value);
+    }
+}
+```
+
+CHOOSING ALPHA:
+- alpha = 2.0 / (N + 1.0) for N-period EMA
+- Larger alpha = more weight on recent values
+- Typical: alpha in [0.01, 0.5]
+
+COMPLEXITY: O(1)
+
+RUST OPTIMIZATION:
+- Use `f64::mul_add` for fused multiply-add
+- Mark `#[inline(always)]` for hot path
+
+================================================================================
+8. STANDARD IMPLEMENTATION PATTERN
+================================================================================
+
+Every streaming operator follows this structure:
+
+8.1 FILE STRUCTURE
+------------------
+```
+streaming/
+├── aggregators/         # Time-window aggregators
+│   └── trade_aggregators/
+│       ├── ohlc_aggregator.rs
+│       ├── vwap_aggregator.rs
+│       └── flows_aggregator.rs
+├── reducers/           # Stateless reducers
+│   └── orderbook_reducers/
+│       ├── sliding_time_tob.rs
+│       └── sliding_time_top_n.rs
+├── operators/          # Generic operators
+│   └── time_series/
+│       ├── moments.rs
+│       └── ema.rs
+└── models/             # ML models
+    ├── online_adaptive_random_forest.rs
+    └── online_mlp_regressor.rs
+```
+
+8.2 FILE HEADER
+---------------
+```rust
+//! SHM Node: [Operator Name]
+//!
+//! v1.0 2025-XX-XX: Initial implementation - {Description}
+//!
+//! # Purpose
+//! {1-2 sentence purpose}
+//!
+//! # Algorithm
+//! {Algorithm used, complexity analysis}
+//!
+//! # API
+//! ```no_run
+//! use streaming::aggregators::ohlc_aggregator::OhlcProducer;
+//!
+//! let producer = OhlcProducer::create(
+//!     "ohlc_btc",
+//!     &["BTCUSDT".to_string()],
+//!     "trades_{symbol}",
+//!     60000,  // 60s window
+//! )?;
+//!
+//! loop {
+//!     producer.poll(true);
+//! }
+//! ```
+
+#![deny(warnings)]
+#![deny(clippy::all)]
+
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use lazy_static::lazy_static;
+```
+
+8.3 CONSTANTS AND REGISTRY
+---------------------------
+```rust
+/// Header size (typically 16KB aligned to page boundary)
+const HEADER_SIZE: usize = 16384;
+
+/// Maximum consumers
+const MAX_CONSUMERS: usize = 256;
+
+/// Maximum symbols
+const MAX_SYMBOLS: usize = 64;
+
+/// Unique magic bytes for this operator
+pub const MAGIC_BYTES: &[u8; 8] = b"OHLCMS02";
+
+/// Version number
+pub const VERSION: u32 = 1;
+
+/// Field registry (if generic operator)
+#[derive(Debug, Clone)]
+pub struct FieldInfo {
+    pub position: usize,
+    pub dtype: &'static str,
+}
+
+lazy_static! {
+    pub static ref FIELD_REGISTRY: std::collections::HashMap<&'static str, FieldInfo> = {
+        let mut m = std::collections::HashMap::new();
+        m.insert("open", FieldInfo { position: 0, dtype: "float64" });
+        m.insert("high", FieldInfo { position: 1, dtype: "float64" });
+        m.insert("low", FieldInfo { position: 2, dtype: "float64" });
+        m.insert("close", FieldInfo { position: 3, dtype: "float64" });
+        m.insert("event_ts", FieldInfo { position: 4, dtype: "int64" });
+        m.insert("sys_ts", FieldInfo { position: 5, dtype: "int64" });
+        m.insert("seq", FieldInfo { position: 6, dtype: "uint64" });
+        m.insert("cap_trunc", FieldInfo { position: 7, dtype: "uint8" });
+        m
+    };
+}
+
+pub fn get_field_registry() -> &'static std::collections::HashMap<&'static str, FieldInfo> {
+    &FIELD_REGISTRY
+}
+
+pub fn get_magic_bytes() -> &'static [u8; 8] {
+    MAGIC_BYTES
+}
+```
+
+MAGIC BYTES GUIDANCE:
+---------------------
+When creating a new operator, choose magic bytes that are:
+1. **Unique**: 8 bytes that don't conflict with existing operators
+2. **Descriptive**: Abbreviation that hints at the operator's purpose
+3. **Versioned**: Include a version suffix (e.g., "02") for future compatibility
+
+**NAMING CONVENTION**: `{ABBREV}{VER}` where:
+- `ABBREV`: 5-6 character abbreviation (e.g., "OHLC", "VWAP", "MOMNT")
+- `VER`: 2-digit version number starting at "01"
+
+**EXAMPLES**:
+- OHLC aggregator: `b"OHLCMS02"`
+- VWAP aggregator: `b"VWAPMS01"`
+- Moments operator: `b"MOMNT001"`
+- Unary arithmetic: `b"UNARTH01"`
+- Binary arithmetic: `b"BNARTH01"`
+
+8.4 METADATA STRUCTURE
+----------------------
+```rust
+/// Per-symbol metadata
+#[repr(C)]
+struct SymbolMetadata {
+    /// Symbol name (null-terminated)
+    name: [u8; 32],
+
+    /// Producer cursor for this symbol
+    producer_cursor: i64,
+
+    /// Number of events published for this symbol
+    num_published: u64,
+
+    /// FIFO state
+    fifo_head: u64,
+    fifo_tail: u64,
+    fifo_count: u64,
+    next_identity: u64,
+
+    /// Algorithm-specific state
+    // (e.g., monotonic deques, running sums, EMA values)
+    max_head: u64,
+    max_tail: u64,
+    max_count: u64,
+    min_head: u64,
+    min_tail: u64,
+    min_count: u64,
+
+    /// Timestamp scaling
+    ts_scale_inited: bool,
+    _pad: [u8; 7],
+    ts_mul: i64,
+    ts_div: i64,
+
+    /// Array offset for this symbol
+    array_offset: u64,
+
+    /// Upstream slot ID
+    upstream_slot_id: i32,
+    _pad2: i32,
+}
+```
+
+8.5 HEADER STRUCTURE
+--------------------
+```rust
+/// SHM Header - MUST be #[repr(C)]
+#[repr(C)]
+struct SharedHeader {
+    /// Magic bytes
+    magic: [u8; 8],
+    version: u32,
+    num_symbols: u32,
+
+    /// Ring configuration
+    output_capacity: u64,
+    output_mask: u64,
+    fifo_capacity: u64,
+    fifo_mask: u64,
+
+    /// Window configuration (if applicable)
+    window_ms: i64,
+
+    /// Consumer management
+    max_consumers: u32,
+    active_consumers: u32,
+    consumer_active: [AtomicU8; 256],
+
+    /// Cursor offsets
+    consumer_cursors_offset: u64,
+    valid_last_cursors_offset: u64,
+
+    /// Per-symbol metadata array
+    symbols: [SymbolMetadata; 64],
+
+    /// Diagnostics
+    total_published: u64,
+    last_publish_ts: i64,
+}
+```
+
+8.6 PRODUCER STRUCT
+-------------------
+```rust
+pub struct XxxProducer {
+    shm: Shmem,
+    header: *mut SharedHeader,
+    symbol_to_idx: HashMap<String, usize>,
+    num_symbols: usize,
+
+    // Array pointers (Structure-of-Arrays)
+    output_arrays: OutputArrays,
+    fifo_arrays: FifoArrays,
+
+    // Upstream consumers (Pattern A)
+    upstream_consumers: HashMap<String, Box<dyn UpstreamConsumer>>,
+
+    // State persistence
+    state_dir: PathBuf,
+    state_thread: Option<JoinHandle<()>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl XxxProducer {
+    /// Factory method - creates SHM and attaches to upstreams.
+    pub fn create(
+        name: &str,
+        symbols: &[String],
+        upstream_pattern: &str,
+        window_ms: i64,
+        capacity: u64,
+    ) -> Result<Self, Error> {
+        // 1. Validate inputs
+        if !capacity.is_power_of_two() {
+            return Err(Error::InvalidCapacity(capacity));
+        }
+
+        // 2. Calculate SHM size
+        let total_size = Self::calculate_shm_size(symbols.len(), capacity);
+
+        // 3. Create SharedMemory
+        let shm = ShmemConf::new()
+            .size(total_size)
+            .create()?;
+
+        // 4. Initialize header
+        Self::initialize_header(&shm, symbols, capacity, window_ms)?;
+
+        // 5. Setup array pointers
+        let output_arrays = Self::setup_output_arrays(&shm, symbols.len(), capacity);
+        let fifo_arrays = Self::setup_fifo_arrays(&shm, symbols.len(), capacity);
+
+        // 6. Attach to upstreams (Pattern A)
+        let mut producer = Self {
+            shm,
+            header: /* ... */,
+            symbol_to_idx: /* ... */,
+            num_symbols: symbols.len(),
+            output_arrays,
+            fifo_arrays,
+            upstream_consumers: HashMap::new(),
+            state_dir: PathBuf::from(".tmp/state"),
+            state_thread: None,
+            shutdown: Arc::new(AtomicBool::new(false)),
+        };
+
+        producer.attach_to_upstreams(symbols, upstream_pattern)?;
+
+        // 7. Setup state persistence (if needed)
+        producer.start_state_persistence_thread()?;
+
+        Ok(producer)
+    }
+
+    /// Poll all upstreams and process new data.
+    pub fn poll(&mut self, only_poll_ready_symbols: bool) {
+        for (symbol, consumer) in &mut self.upstream_consumers {
+            let result = consumer.get(symbol);
+
+            if only_poll_ready_symbols && !result.is_ready {
+                continue;
+            }
+
+            self.poll_symbol(symbol, &result);
+        }
+    }
+
+    fn poll_symbol(&mut self, symbol: &str, result: &UpstreamResult) {
+        let sym_idx = self.symbol_to_idx[symbol];
+        // Core algorithm in hot path
+        self.process_span(sym_idx, result);
+    }
+
+    #[inline]
+    fn process_span(&mut self, sym_idx: usize, result: &UpstreamResult) {
+        // 1. Iterate over new data
+        // 2. Update FIFO
+        // 3. Evict old data
+        // 4. Update running state
+        // 5. Compute output
+        // 6. Publish
+    }
+
+    pub fn unlink(self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(handle) = self.state_thread {
+            handle.join().ok();
+        }
+        // SHM drops automatically
+    }
+}
+```
+
+8.7 CONSUMER STRUCT
+-------------------
+```rust
+pub struct XxxConsumer {
+    shm: Shmem,
+    header: *const SharedHeader,
+    slot_id: i32,
+    symbol_to_idx: HashMap<String, usize>,
+    num_symbols: usize,
+
+    // Cursor pointers
+    producer_cursors: *const AtomicI64,
+    consumer_cursors: *mut i64,
+
+    // Array views (zero-copy slices)
+    output_views: OutputViews,
+}
+
+impl XxxConsumer {
+    /// Factory method - attaches to existing SHM.
+    pub fn attach(name: &str, slot_id: Option<i32>) -> Result<Self, Error> {
+        // 1. Open SharedMemory
+        let shm = ShmemConf::new().open(name)?;
+
+        // 2. Validate magic bytes
+        let header = unsafe { &*(shm.as_ptr() as *const SharedHeader) };
+        if &header.magic != MAGIC_BYTES {
+            return Err(Error::InvalidMagic);
+        }
+
+        // 3. Register consumer slot
+        let slot_id = slot_id.unwrap_or_else(|| Self::acquire_slot(header));
+
+        // 4. Setup cursor pointers
+        let producer_cursors = /* ... */;
+        let consumer_cursors = /* ... */;
+
+        // 5. Create zero-copy views
+        let output_views = Self::create_output_views(&shm, header);
+
+        Ok(Self {
+            shm,
+            header,
+            slot_id,
+            symbol_to_idx: /* ... */,
+            num_symbols: header.num_symbols as usize,
+            producer_cursors,
+            consumer_cursors,
+            output_views,
+        })
+    }
+
+    /// Get new data for symbol, advance cursor.
+    pub fn get(&mut self, symbol: &str) -> Result<UpstreamResult, Error> {
+        let sym_idx = *self.symbol_to_idx.get(symbol)
+            .ok_or(Error::UnknownSymbol)?;
+
+        let prod_cursor = unsafe {
+            (*self.producer_cursors.add(sym_idx)).load(Ordering::Acquire)
+        };
+
+        let cons_cursor = unsafe {
+            *self.consumer_cursors.add(sym_idx)
+        };
+
+        // Return views to new data
+        let result = self.create_result_views(sym_idx, cons_cursor, prod_cursor);
+
+        // Advance consumer cursor
+        unsafe {
+            *self.consumer_cursors.add(sym_idx) = prod_cursor;
+        }
+
+        Ok(result)
+    }
+
+    /// Get latest scalar values without advancing cursor.
+    pub fn get_valid_last(&self, symbol: &str) -> Result<ValidLastResult, Error> {
+        let sym_idx = *self.symbol_to_idx.get(symbol)
+            .ok_or(Error::UnknownSymbol)?;
+
+        let prod_cursor = unsafe {
+            (*self.producer_cursors.add(sym_idx)).load(Ordering::Acquire)
+        };
+
+        if prod_cursor < 0 {
+            return Ok(ValidLastResult::default());
+        }
+
+        let idx = (prod_cursor as u64 & self.output_mask) as usize;
+
+        Ok(ValidLastResult {
+            value: self.output_views.values[idx],
+            timestamp: self.output_views.timestamps[idx],
+            // ...
+        })
+    }
+
+    pub fn detach(self) {
+        // Mark slot as inactive
+        // SHM drops automatically
+    }
+}
+```
+
+================================================================================
+9. TIME-BASED WINDOWING
+================================================================================
+
+9.1 EVICTION LOGIC
+------------------
+
+PURPOSE:
+Remove events older than window from FIFO.
+
+RUST PATTERN:
+```rust
+#[inline]
+fn evict_old_events(&mut self, sym_idx: usize, current_ts: i64) {
+    let sym = &mut self.metadata[sym_idx];
+    let min_ts = current_ts - self.window_ms;
+
+    // Evict old entries
+    while sym.fifo_count > 0 {
+        let pos = (sym.fifo_head & self.fifo_mask) as usize;
+        if self.fifo_arrays.timestamps[pos] >= min_ts {
+            break;  // Still in window
+        }
+
+        // Evict this entry
+        let evicted_id = self.fifo_arrays.ids[pos];
+        let evicted_x = self.fifo_arrays.values[pos];
+
+        // Update dependent structures
+        self.deques.evict_if_match(sym, evicted_id);
+        self.moments.remove(sym, evicted_x);
+
+        sym.fifo_head += 1;
+        sym.fifo_count -= 1;
+    }
+}
+```
+
+9.2 WRAPAROUND ITERATION
+------------------------
+
+PURPOSE:
+Process ring buffer data that wraps around capacity.
+
+RUST PATTERN (preferred):
+```rust
+fn process_upstream_data(&mut self, sym_idx: usize, start_seq: u64, end_seq: u64) {
+    let mask = self.upstream_mask;
+
+    // Iterate over sequence numbers, wrap automatically
+    for seq in start_seq..end_seq {
+        let idx = (seq & mask) as usize;
+        let x = self.upstream_values[idx];
+        let ts = self.upstream_timestamps[idx];
+
+        self.process_event(sym_idx, x, ts);
+    }
+}
+```
+
+Alternative (explicit wraparound):
+```rust
+fn process_upstream_data_explicit(&mut self, sym_idx: usize, start_idx: usize, end_idx: usize) {
+    let capacity = self.upstream_capacity;
+
+    if end_idx < start_idx {
+        // Wraparound: process [start_idx, capacity)
+        for i in start_idx..capacity {
+            self.process_event(sym_idx, self.upstream_values[i], self.upstream_timestamps[i]);
+        }
+
+        // Then process [0, end_idx)
+        for i in 0..end_idx {
+            self.process_event(sym_idx, self.upstream_values[i], self.upstream_timestamps[i]);
+        }
+    } else {
+        // No wraparound
+        for i in start_idx..end_idx {
+            self.process_event(sym_idx, self.upstream_values[i], self.upstream_timestamps[i]);
+        }
+    }
+}
+```
+
+9.3 EMPTY WINDOW HANDLING
+-------------------------
+
+Always check if window is empty before computing:
+```rust
+fn compute_and_publish(&mut self, sym_idx: usize) {
+    let sym = &self.metadata[sym_idx];
+
+    if sym.fifo_count == 0 {
+        return;  // Skip publishing
+    }
+
+    if sym.n == 0 {
+        // Publish NaN or skip
+        return;
+    }
+
+    // Compute output
+    let mean = sym.s1 / sym.n as f64;
+    // ...
+}
+```
+
+================================================================================
+10. CAPACITY OVERFLOW HANDLING
+================================================================================
+
+10.1 OVERFLOW DETECTION
+----------------------
+
+When FIFO is full, evict oldest to make room:
+```rust
+fn handle_capacity_overflow(&mut self, sym_idx: usize) -> bool {
+    let sym = &mut self.metadata[sym_idx];
+    let mut capacity_trunc = false;
+
+    // After adding to FIFO
+    if sym.fifo_count > self.fifo_capacity {
+        capacity_trunc = true;
+
+        while sym.fifo_count > self.fifo_capacity {
+            // Evict oldest (same logic as time-based eviction)
+            let pos = (sym.fifo_head & self.fifo_mask) as usize;
+            let evicted_id = self.fifo_arrays.ids[pos];
+            let evicted_x = self.fifo_arrays.values[pos];
+
+            // Update dependent structures
+            self.deques.evict_if_match(sym, evicted_id);
+            self.moments.remove(sym, evicted_x);
+
+            sym.fifo_head += 1;
+            sym.fifo_count -= 1;
+        }
+    }
+
+    capacity_trunc
+}
+```
+
+Mark output with cap_trunc flag:
+```rust
+let output_idx = (output_seq & self.output_mask) as usize;
+self.output_arrays.cap_trunc[output_idx] = capacity_trunc as u8;
+```
+
+10.2 CHOOSING FIFO CAPACITY
+--------------------------
+
+RULE OF THUMB:
+fifo_capacity = (window_ms / min_event_interval_ms) * 2
+
+EXAMPLES:
+- 60s window, 1 event/sec: fifo_capacity = 128 (next power of 2 after 120)
+- 60s window, 10 events/sec: fifo_capacity = 2048 (next power of 2 after 1200)
+- 5min window, 1 event/sec: fifo_capacity = 1024 (next power of 2 after 600)
+
+Always use power of 2 for bitwise masking:
+```rust
+fn ceil_pow2(x: u64) -> u64 {
+    if x <= 1 { return 1; }
+    let mut x = x - 1;
+    x |= x >> 1;
+    x |= x >> 2;
+    x |= x >> 4;
+    x |= x >> 8;
+    x |= x >> 16;
+    x |= x >> 32;
+    x + 1
+}
+
+let fifo_capacity = ceil_pow2((window_ms / min_interval_ms) * 2);
+```
+
+10.3 MONITORING OVERFLOW
+-----------------------
+
+Track overflow frequency:
+```rust
+#[repr(C)]
+struct SharedHeader {
+    total_capacity_overflows: AtomicU64,
+    // ...
+}
+
+// In overflow handler:
+unsafe {
+    (*self.header).total_capacity_overflows.fetch_add(1, Ordering::Relaxed);
+}
+```
+
+Log or alert if overflow is frequent (indicates undersized FIFO).
+
+================================================================================
+11. TIMESTAMP SCALING
+================================================================================
+
+11.1 PURPOSE
+------------
+
+Timestamps can be in various units (seconds, milliseconds, microseconds,
+nanoseconds). Scaling converts them to a consistent unit (typically milliseconds)
+for numerical stability and consistent output.
+
+11.2 INITIALIZATION
+-------------------
+
+Detect timestamp scale from first sample:
+```rust
+#[inline]
+fn init_ts_scaling(sym: &mut SymbolMetadata, sample: i64) {
+    let sample = sample.abs();
+
+    // Detect scale based on magnitude
+    if sample >= 100_000_000_000_000_000 {      // ~3000+ years in ns
+        sym.ts_div = 1_000_000;
+        sym.ts_mul = 1;
+    } else if sample >= 100_000_000_000_000 {   // ~3000+ years in us
+        sym.ts_div = 1_000;
+        sym.ts_mul = 1;
+    } else if sample >= 100_000_000_000 {       // Recent date in ms
+        sym.ts_div = 1;
+        sym.ts_mul = 1;
+    } else if sample >= 1_000_000_000 {         // Recent date in seconds
+        sym.ts_div = 1;
+        sym.ts_mul = 1000;
+    } else {                                    // Unknown
+        sym.ts_div = 1;
+        sym.ts_mul = 1;
+    }
+
+    sym.ts_scale_inited = true;
+}
+```
+
+11.3 CONVERSION
+---------------
+
+Apply scaling when publishing:
+```rust
+#[inline]
+fn scale_timestamp(sym: &SymbolMetadata, ts: i64) -> i64 {
+    (ts / sym.ts_div) * sym.ts_mul
+}
+
+// Usage:
+let ts_ms = scale_timestamp(sym, kts);
+self.output_arrays.event_ts[idx] = ts_ms;
+```
+
+================================================================================
+12. STATE PERSISTENCE (RUST IMPLEMENTATION)
+================================================================================
+
+12.1 WHEN TO USE
+----------------
+
+Use state persistence for:
+- Long-running operators (hours/days)
+- Large windows (5min+) where filling window takes time
+- Production deployments requiring restart resilience
+
+Do NOT use for:
+- Short windows (<1min)
+- Test environments
+- Operators with cheap recomputation
+
+12.2 WHAT TO PERSIST
+--------------------
+
+Per-symbol state:
+- FIFO arrays (ids, values, timestamps)
+- Auxiliary arrays (max_ids, min_ids)
+- Metadata scalars (fifo_head, fifo_tail, fifo_count, next_identity, ...)
+- Running state (s1, s2, ..., EMA values, etc.)
+- Timestamp scaling (ts_scale_inited, ts_mul, ts_div)
+- Producer cursor and published count
+
+Global config:
+- Window size
+- FIFO capacity
+- Output capacity
+- Version number
+
+12.3 SAVE FORMAT (RUST)
+-----------------------
+
+Use `bincode` or `serde` for serialization:
+
+```rust
+use serde::{Serialize, Deserialize};
+
+#[derive(Serialize, Deserialize)]
+struct OperatorState {
+    version: u32,
+    timestamp: i64,
+    window_ms: i64,
+    fifo_capacity: u64,
+    output_capacity: u64,
+    symbols: Vec<SymbolState>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SymbolState {
+    symbol: String,
+    metadata: SymbolMetadata,
+    fifo_ids: Vec<u64>,
+    fifo_values: Vec<f64>,
+    fifo_timestamps: Vec<i64>,
+    max_ids: Vec<u64>,
+    min_ids: Vec<u64>,
+}
+```
+
+12.4 SAVE MECHANISM (ATOMIC WRITES)
+-----------------------------------
+
+Use atomic writes with temp file:
+```rust
+use std::fs;
+use std::io::Write;
+
+fn save_state(&self, filepath: &Path) -> Result<(), Error> {
+    // 1. Create temp file in same directory
+    let temp_path = filepath.with_extension("tmp");
+
+    // 2. Serialize state
+    let state = self.collect_state();
+    let encoded = bincode::serialize(&state)?;
+
+    // 3. Write to temp file
+    let mut file = fs::File::create(&temp_path)?;
+    file.write_all(&encoded)?;
+    file.sync_all()?;  // fsync
+
+    // 4. Atomic rename
+    fs::rename(&temp_path, filepath)?;
+
+    Ok(())
+}
+```
+
+12.5 LOAD MECHANISM
+-------------------
+
+Validate config before restoring:
+```rust
+fn load_state(&mut self, filepath: &Path) -> Result<(), Error> {
+    if !filepath.exists() {
+        return Ok(());  // No state to load
+    }
+
+    // 1. Read and deserialize
+    let encoded = fs::read(filepath)?;
+    let state: OperatorState = bincode::deserialize(&encoded)?;
+
+    // 2. Validate version
+    if state.version != STATE_VERSION {
+        return Ok(());  // Start fresh
+    }
+
+    // 3. Validate config
+    if state.window_ms != self.window_ms {
+        return Ok(());  // Config mismatch
+    }
+
+    // 4. Restore only matching symbols
+    for sym_state in state.symbols {
+        if let Some(&sym_idx) = self.symbol_to_idx.get(&sym_state.symbol) {
+            self.restore_symbol_state(sym_idx, sym_state)?;
+        }
+    }
+
+    Ok(())
+}
+```
+
+12.6 BACKGROUND THREAD (TOKIO)
+------------------------------
+
+Periodically save state in background:
+```rust
+use tokio::time::{interval, Duration};
+use std::sync::Arc;
+
+fn start_state_persistence_thread(&mut self) -> Result<(), Error> {
+    let shutdown = self.shutdown.clone();
+    let state_path = self.get_state_file_path();
+    let save_interval = Duration::from_secs(60);
+
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mut interval = interval(save_interval);
+
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        if let Err(e) = self.save_state(&state_path) {
+                            eprintln!("State save error: {}", e);
+                        }
+                    }
+                    _ = tokio::signal::ctrl_c() => {
+                        break;
+                    }
+                }
+
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+
+            // Final save on shutdown
+            let _ = self.save_state(&state_path);
+        });
+    });
+
+    self.state_thread = Some(handle);
+    Ok(())
+}
+```
+
+Alternative (std::thread):
+```rust
+fn start_state_persistence_thread(&mut self) -> Result<(), Error> {
+    let shutdown = self.shutdown.clone();
+    let state_path = self.get_state_file_path();
+    let save_interval = Duration::from_secs(60);
+
+    let handle = std::thread::spawn(move || {
+        while !shutdown.load(Ordering::Acquire) {
+            std::thread::sleep(save_interval);
+            if let Err(e) = self.save_state(&state_path) {
+                eprintln!("State save error: {}", e);
+            }
+        }
+        // Final save
+        let _ = self.save_state(&state_path);
+    });
+
+    self.state_thread = Some(handle);
+    Ok(())
+}
+```
+
+12.7 STATE FILE PATH
+--------------------
+
+Deterministic path based on name and config:
+```rust
+fn get_state_file_path(&self) -> PathBuf {
+    let filename = format!("{}_{}.state", self.name, self.window_ms);
+    self.state_dir.join(filename)
+}
+```
+
+12.8 GRACEFUL SHUTDOWN
+---------------------
+
+Setup signal handlers:
+```rust
+use ctrlc;
+
+impl XxxProducer {
+    pub fn create(...) -> Result<Self, Error> {
+        // ...
+
+        let shutdown = producer.shutdown.clone();
+        ctrlc::set_handler(move || {
+            shutdown.store(true, Ordering::Release);
+        })?;
+
+        Ok(producer)
+    }
+}
+```
+
+================================================================================
+13. TESTING REQUIREMENTS
+================================================================================
+
+13.1 COMPREHENSIVE TEST COVERAGE
+--------------------------------
+
+Every operator MUST have:
+1. Producer create/unlink lifecycle tests
+2. Consumer attach/detach lifecycle tests
+3. Single-process produce/consume tests
+4. Multi-process tests (if applicable)
+5. Overrun detection tests
+6. Cursor initialization tests
+7. Edge case tests (empty, single element, capacity overflow)
+8. Algorithm correctness tests
+9. Python equivalence tests (CRITICAL)
+
+13.2 ALGORITHM CORRECTNESS TESTS
+--------------------------------
+
+Compare operator output to naive reference implementation:
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_moments_correctness() {
+        let producer = MomentsProducer::create(
+            "test_moments",
+            &["BTCUSDT".to_string()],
+            "trades_{symbol}",
+            "price",
+            "event_ts",
+            60000,
+            1024,
+        ).unwrap();
+
+        let consumer = MomentsConsumer::attach("test_moments", None).unwrap();
+
+        // Publish test data
+        let test_values = vec![100.0, 101.0, 99.5, 102.0];
+        for (i, &value) in test_values.iter().enumerate() {
+            publish_upstream(value, (i * 1000) as i64);
+            producer.poll(false);
+        }
+
+        // Get result
+        let result = consumer.get_valid_last("BTCUSDT").unwrap();
+
+        // Compare to naive computation
+        let expected_mean: f64 = test_values.iter().sum::<f64>() / test_values.len() as f64;
+        let expected_std = {
+            let variance: f64 = test_values.iter()
+                .map(|x| (x - expected_mean).powi(2))
+                .sum::<f64>() / test_values.len() as f64;
+            variance.sqrt()
+        };
+
+        assert!((result.mean - expected_mean).abs() < 1e-10);
+        assert!((result.std - expected_std).abs() < 1e-10);
+    }
+}
+```
+
+13.3 PYTHON EQUIVALENCE TESTS (MANDATORY)
+-----------------------------------------
+
+**CRITICAL**: Rust code MUST produce IDENTICAL output to Python for same inputs.
+
+```rust
+#[cfg(test)]
+mod python_equivalence_tests {
+    use super::*;
+
+    /// Test vectors from Python implementation
+    const PYTHON_INPUTS: &[(f64, f64, i64)] = &[
+        (100.0, 10.0, 1000),
+        (101.0, 20.0, 2000),
+        (99.5, 15.0, 3000),
+    ];
+
+    /// Expected outputs from Python (captured from actual Python run)
+    const PYTHON_OUTPUTS: &[f64] = &[
+        100.0,       // After first trade
+        100.666667,  // After second trade
+        100.233333,  // After third trade
+    ];
+
+    #[test]
+    fn test_vwap_matches_python_exactly() {
+        let mut vwap = VwapCalculator::new();
+
+        for (i, (price, qty, _ts)) in PYTHON_INPUTS.iter().enumerate() {
+            vwap.add(*price, *qty);
+            let rust_output = vwap.get();
+            let python_output = PYTHON_OUTPUTS[i];
+
+            assert!(
+                (rust_output - python_output).abs() < 1e-6,
+                "Mismatch at step {}: Rust={}, Python={}",
+                i, rust_output, python_output
+            );
+        }
+    }
+}
+```
+
+13.4 STATE PERSISTENCE TESTS
+----------------------------
+
+If operator supports state persistence:
+```rust
+#[test]
+fn test_state_persistence() {
+    let state_dir = tempdir().unwrap();
+
+    // Create and publish data
+    let producer = XxxProducer::create_with_state(
+        "test_persist",
+        &["BTCUSDT".to_string()],
+        "trades_{symbol}",
+        60000,
+        1024,
+        state_dir.path(),
+        false,  // recover_state_on_init
+    ).unwrap();
+
+    publish_data(&producer);
+
+    let state_path = producer.get_state_file_path();
+    producer.save_state(&state_path).unwrap();
+
+    drop(producer);
+
+    // Recreate and load state
+    let producer2 = XxxProducer::create_with_state(
+        "test_persist",
+        &["BTCUSDT".to_string()],
+        "trades_{symbol}",
+        60000,
+        1024,
+        state_dir.path(),
+        true,  // recover_state_on_init
+    ).unwrap();
+
+    // Verify state was restored
+    let consumer = XxxConsumer::attach("test_persist", None).unwrap();
+    let result = consumer.get_valid_last("BTCUSDT").unwrap();
+
+    assert!(result.value > 0.0);
+}
+```
+
+13.5 EDGE CASES
+---------------
+
+Test these scenarios:
+- Empty window (no events yet)
+- Single event in window
+- Window exactly at capacity
+- Window overflow (capacity exceeded)
+- Timestamp wraparound
+- NaN/inf values (if applicable)
+- Zero/negative timestamps
+- Duplicate timestamps
+
+13.6 PERFORMANCE TESTS (BENCHMARKS)
+-----------------------------------
+
+Use `criterion` for reliable benchmarks:
+```rust
+use criterion::{black_box, criterion_group, criterion_main, Criterion};
+
+fn benchmark_orderbook_update(c: &mut Criterion) {
+    let mut orderbook = OrderBook::new();
+
+    c.bench_function("orderbook_update", |b| {
+        b.iter(|| {
+            black_box(orderbook.update(
+                black_box(100.0),
+                black_box(10.0)
+            ))
+        })
+    });
+}
+
+criterion_group!(benches, benchmark_orderbook_update);
+criterion_main!(benches);
+```
+
+Measure and enforce performance:
+```rust
+#[test]
+fn test_performance() {
+    const N: usize = 1_000_000;  // 1M events
+
+    let producer = XxxProducer::create(/* ... */).unwrap();
+
+    let start = std::time::Instant::now();
+    for i in 0..N {
+        producer.poll(false);
+    }
+    let elapsed = start.elapsed();
+
+    let throughput = N as f64 / elapsed.as_secs_f64();
+    assert!(throughput > 500_000.0, "Throughput too low: {}/sec", throughput);
+}
+```
+
+================================================================================
+14. PERFORMANCE TARGETS (RUST-SPECIFIC)
+================================================================================
+
+14.1 LATENCY TARGETS
+--------------------
+
+| Operation | Target | Hard Limit |
+|-----------|--------|------------|
+| Single event poll() | < 1 µs | < 2 µs |
+| FIFO add + evict | < 300 ns | < 500 ns |
+| Monotonic deque update | < 200 ns | < 300 ns |
+| Running sum update | < 50 ns | < 100 ns |
+| Publish to output ring | < 300 ns | < 500 ns |
+
+**Rust typically achieves 30-50% lower latency than Cython for same algorithms.**
+
+14.2 THROUGHPUT TARGETS
+-----------------------
+
+| Operator Type | Target |
+|---------------|--------|
+| Simple (VWAP, EMA) | > 2M events/sec |
+| Moderate (OHLC, moments) | > 1M events/sec |
+| Complex (quantiles) | > 200K events/sec |
+
+14.3 MEMORY TARGETS
+-------------------
+
+Per-symbol memory:
+- FIFO arrays: fifo_capacity * (3 arrays * 8 bytes) = ~24 KB for 1K capacity
+- Monotonic deques: fifo_capacity * (2 arrays * 8 bytes) = ~16 KB
+- Output arrays: output_capacity * (num_fields * 8 bytes) = ~32 KB for 4K capacity
+- Total: ~100 KB per symbol typical
+
+Rust advantage:
+- No GC overhead
+- Precise memory layout control
+- `#[repr(C)]` for cache-line alignment
+
+14.4 OPTIMIZATION TECHNIQUES
+---------------------------
+
+1. **Mark hot functions `#[inline]` or `#[inline(always)]`**
+2. **Pre-compute masks (capacity - 1)**
+3. **Use slices (`&[T]`) for array access**
+4. **Avoid allocations (use pre-allocated `Vec`)**
+5. **Minimize branching in loops**
+6. **Use `#[cold]` for error paths**
+7. **Keep hot data in cache (locality of reference)**
+8. **Batch operations where possible**
+9. **Use `f64::mul_add` for FMA instructions**
+10. **Consider `#[repr(align(64))]` for cache-line alignment**
+11. **Use `unsafe` judiciously for zero-cost abstractions**
+12. **Enable LTO and codegen-units=1 for release builds**
+
+Cargo.toml optimization flags:
+```toml
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+```
+
+================================================================================
+15. COMMON PATTERNS LIBRARY
+================================================================================
+
+15.1 PATTERN: FIFO ADD + EVICT
+------------------------------
+```rust
+#[inline]
+fn fifo_add_and_evict_old(&mut self, sym_idx: usize, x: f64, ts: i64) {
+    let sym = &mut self.metadata[sym_idx];
+
+    // Evict old entries (time-based)
+    let min_ts = ts - self.window_ms;
+    while sym.fifo_count > 0 {
+        let pos = (sym.fifo_head & self.fifo_mask) as usize;
+        if self.fifo_arrays.timestamps[pos] >= min_ts {
+            break;
+        }
+
+        // Evict logic
+        let evicted_id = self.fifo_arrays.ids[pos];
+        let evicted_x = self.fifo_arrays.values[pos];
+
+        self.deques.evict_if_match(sym, evicted_id);
+        self.moments.remove(sym, evicted_x);
+
+        sym.fifo_head += 1;
+        sym.fifo_count -= 1;
+    }
+
+    // Add new entry
+    let pos = (sym.fifo_tail & self.fifo_mask) as usize;
+    self.fifo_arrays.ids[pos] = sym.next_identity;
+    self.fifo_arrays.values[pos] = x;
+    self.fifo_arrays.timestamps[pos] = ts;
+    sym.fifo_tail += 1;
+    sym.fifo_count += 1;
+    sym.next_identity += 1;
+
+    // Capacity overflow
+    if sym.fifo_count > self.fifo_capacity {
+        // Evict oldest
+        let pos = (sym.fifo_head & self.fifo_mask) as usize;
+        let evicted_id = self.fifo_arrays.ids[pos];
+        let evicted_x = self.fifo_arrays.values[pos];
+
+        self.deques.evict_if_match(sym, evicted_id);
+        self.moments.remove(sym, evicted_x);
+
+        sym.fifo_head += 1;
+        sym.fifo_count -= 1;
+    }
+}
+```
+
+15.2 PATTERN: MONOTONIC DEQUE UPDATE
+------------------------------------
+```rust
+#[inline]
+fn deque_push_max(&mut self, sym: &mut SymbolMetadata, id: u64, x: f64) {
+    // Push to max deque (decreasing order)
+    while sym.max_count > 0 {
+        let last_id = self.max_ids[((sym.max_tail - 1) & self.mask) as usize];
+        let last_val = self.fifo_values[(last_id & self.mask) as usize];
+        if last_val >= x {
+            break;
+        }
+        sym.max_tail -= 1;
+        sym.max_count -= 1;
+    }
+    self.max_ids[(sym.max_tail & self.mask) as usize] = id;
+    sym.max_tail += 1;
+    sym.max_count += 1;
+}
+
+#[inline]
+fn deque_evict_if_match(&mut self, sym: &mut SymbolMetadata, evicted_id: u64) {
+    // Evict from max deque (when FIFO evicts)
+    if sym.max_count > 0 {
+        let front_id = self.max_ids[(sym.max_head & self.mask) as usize];
+        if front_id == evicted_id {
+            sym.max_head += 1;
+            sym.max_count -= 1;
+        }
+    }
+}
+
+#[inline]
+fn deque_get_max(&self, sym: &SymbolMetadata) -> Option<f64> {
+    // Query max
+    if sym.max_count > 0 {
+        let max_id = self.max_ids[(sym.max_head & self.mask) as usize];
+        Some(self.fifo_values[(max_id & self.mask) as usize])
+    } else {
+        None
+    }
+}
+```
+
+15.3 PATTERN: RUNNING SUM UPDATE
+--------------------------------
+```rust
+#[inline]
+fn running_sum_add(&mut self, sym: &mut SymbolMetadata, x: f64) {
+    sym.running_sum += x;
+}
+
+#[inline]
+fn running_sum_remove(&mut self, sym: &mut SymbolMetadata, x: f64) {
+    sym.running_sum -= x;
+}
+
+#[inline]
+fn running_sum_mean(&self, sym: &SymbolMetadata) -> f64 {
+    if sym.n == 0 {
+        return f64::NAN;
+    }
+    sym.running_sum / sym.n as f64
+}
+```
+
+15.4 PATTERN: WELFORD'S MOMENTS UPDATE
+--------------------------------------
+```rust
+#[inline]
+fn moments_add(sym: &mut SymbolMetadata, x: f64) {
+    let x2 = x * x;
+    let x3 = x2 * x;
+    let x4 = x2 * x2;
+    sym.s1 += x;
+    sym.s2 += x2;
+    sym.s3 += x3;
+    sym.s4 += x4;
+    sym.n += 1;
+}
+
+#[inline]
+fn moments_remove(sym: &mut SymbolMetadata, x: f64) {
+    let x2 = x * x;
+    let x3 = x2 * x;
+    let x4 = x2 * x2;
+    sym.s1 -= x;
+    sym.s2 -= x2;
+    sym.s3 -= x3;
+    sym.s4 -= x4;
+    sym.n -= 1;
+}
+
+#[inline]
+fn moments_compute(sym: &SymbolMetadata) -> (f64, f64, f64) {
+    if sym.n == 0 {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+
+    let n = sym.n as f64;
+    let mean = sym.s1 / n;
+    let e2 = sym.s2 / n;
+    let var = e2 - mean * mean;
+    let std = var.sqrt();
+
+    (mean, std, var)
+}
+```
+
+15.5 PATTERN: EMA UPDATE
+------------------------
+```rust
+#[inline]
+fn ema_update(sym: &mut SymbolMetadata, x: f64, alpha: f64) {
+    if !sym.ema_initialized {
+        sym.ema_value = x;
+        sym.ema_initialized = true;
+    } else {
+        // Use mul_add for FMA instruction
+        sym.ema_value = alpha.mul_add(x, (1.0 - alpha) * sym.ema_value);
+    }
+}
+```
+
+15.6 PATTERN: ATOMIC CURSOR OPERATIONS
+--------------------------------------
+```rust
+use std::sync::atomic::{AtomicI64, Ordering};
+
+// Load producer cursor
+let prod_cursor = unsafe {
+    (*self.producer_cursors.add(sym_idx)).load(Ordering::Acquire)
+};
+
+// Store producer cursor
+unsafe {
+    (*self.producer_cursors.add(sym_idx)).store(next_seq, Ordering::Release);
+}
+
+// Consumer cursor (non-atomic, per-consumer)
+let my_cursor = unsafe {
+    *self.consumer_cursors.add(sym_idx)
+};
+
+unsafe {
+    *self.consumer_cursors.add(sym_idx) = prod_cursor;
+}
+```
+
+================================================================================
+16. ANTI-PATTERNS TO AVOID
+================================================================================
+
+16.1 RECOMPUTING INSTEAD OF UPDATING
+------------------------------------
+
+❌ BAD:
+```rust
+// Recompute mean every time
+let mut sum = 0.0;
+for i in 0..sym.fifo_count {
+    let idx = ((sym.fifo_head + i) & self.fifo_mask) as usize;
+    sum += self.fifo_values[idx];
+}
+let mean = sum / sym.fifo_count as f64;
+```
+
+✅ GOOD:
+```rust
+// Maintain running sum
+sym.running_sum += new_value;
+sym.running_sum -= evicted_value;
+let mean = sym.running_sum / sym.fifo_count as f64;
+```
+
+16.2 LINEAR SEARCH FOR MIN/MAX
+------------------------------
+
+❌ BAD:
+```rust
+let mut max_val = f64::NEG_INFINITY;
+for i in 0..sym.fifo_count {
+    let idx = ((sym.fifo_head + i) & self.fifo_mask) as usize;
+    let val = self.fifo_values[idx];
+    if val > max_val {
+        max_val = val;
+    }
+}
+```
+
+✅ GOOD:
+```rust
+// Use monotonic deque
+let max_val = if sym.max_count > 0 {
+    let max_id = self.max_ids[(sym.max_head & self.mask) as usize];
+    self.fifo_values[(max_id & self.mask) as usize]
+} else {
+    f64::NAN
+};
+```
+
+16.3 IGNORING CAPACITY OVERFLOW
+-------------------------------
+
+❌ BAD:
+```rust
+// Just keep adding without checking
+sym.fifo_tail += 1;
+sym.fifo_count += 1;
+// FIFO can now exceed capacity!
+```
+
+✅ GOOD:
+```rust
+sym.fifo_tail += 1;
+sym.fifo_count += 1;
+
+if sym.fifo_count > self.fifo_capacity {
+    // Evict oldest
+    while sym.fifo_count > self.fifo_capacity {
+        // Eviction logic
+        sym.fifo_head += 1;
+        sym.fifo_count -= 1;
+    }
+}
+```
+
+16.4 NOT HANDLING EMPTY WINDOW
+------------------------------
+
+❌ BAD:
+```rust
+// Compute without checking
+let mean = sym.running_sum / sym.n as f64;  // Division by zero!
+```
+
+✅ GOOD:
+```rust
+if sym.n == 0 {
+    return;  // Skip or publish NaN
+}
+
+let mean = sym.running_sum / sym.n as f64;
+```
+
+16.5 MIXING PRODUCER/CONSUMER CURSORS
+-------------------------------------
+
+❌ BAD:
+```rust
+// Consumer writing to producer cursor
+unsafe {
+    (*self.producer_cursors.add(sym_idx)).store(my_value, Ordering::Release);  // WRONG!
+}
+```
+
+✅ GOOD:
+```rust
+// Consumers only write to their own cursor
+unsafe {
+    *self.consumer_cursors.add(sym_idx) = prod_cursor;
+}
+```
+
+16.6 ALLOCATIONS IN HOT PATH
+----------------------------
+
+❌ BAD:
+```rust
+pub fn poll(&mut self) {
+    for sym in &self.symbols {
+        let buffer = Vec::from(&data);  // ALLOCATION IN HOT PATH!
+        process(&buffer);
+    }
+}
+```
+
+✅ GOOD:
+```rust
+pub struct Processor {
+    buffer: Vec<u8>,  // Pre-allocated
+}
+
+impl Processor {
+    pub fn poll(&mut self) {
+        for sym in &self.symbols {
+            self.buffer.clear();  // Reuse
+            self.buffer.extend_from_slice(&data);
+            process(&self.buffer);
+        }
+    }
+}
+```
+
+16.7 NON-POWER-OF-2 CAPACITIES
+------------------------------
+
+❌ BAD:
+```rust
+let capacity = 1000;  // Not power of 2
+let mask = capacity - 1;  // Incorrect mask
+let idx = seq % capacity;  // Slow modulo operation
+```
+
+✅ GOOD:
+```rust
+let capacity = 1024;  // Power of 2
+let mask = capacity - 1;
+let idx = seq & mask;  // Fast bitwise AND
+```
+
+16.8 USING VecDeque INSTEAD OF Vec
+----------------------------------
+
+❌ BAD:
+```rust
+use std::collections::VecDeque;
+let mut fifo: VecDeque<f64> = VecDeque::with_capacity(1024);
+```
+
+✅ GOOD:
+```rust
+// Use Vec with manual wraparound for cache locality
+let mut fifo: Vec<f64> = Vec::with_capacity(1024);
+let idx = (seq & mask) as usize;
+```
+
+16.9 NOT USING #[inline] FOR HOT FUNCTIONS
+------------------------------------------
+
+❌ BAD:
+```rust
+fn fifo_add(&mut self, x: f64) {
+    // Hot function not inlined
+}
+```
+
+✅ GOOD:
+```rust
+#[inline]
+fn fifo_add(&mut self, x: f64) {
+    // Will be inlined by compiler
+}
+```
+
+================================================================================
+17. COMPLETE IMPLEMENTATION CHECKLIST
+================================================================================
+
+Before submitting a new streaming operator:
+
+DESIGN PHASE
+[ ] Defined mathematical operation clearly
+[ ] Identified input fields and output fields
+[ ] Analyzed complexity and chose O(1)/O(log n) algorithm
+[ ] Identified required data structures
+[ ] Decided on generic vs specific operator
+[ ] Determined if state persistence is needed
+[ ] Documented algorithm and rationale
+
+IMPLEMENTATION PHASE
+[ ] Created file with standard header
+[ ] Defined unique MAGIC_BYTES
+[ ] Created field registry (if generic)
+[ ] Implemented metadata structure (#[repr(C)])
+[ ] Implemented header structure (#[repr(C)])
+[ ] Implemented Producer::create()
+[ ] Implemented Producer::poll() (Pattern A)
+[ ] Implemented Producer::attach_to_upstreams()
+[ ] Implemented hot path with #[inline] functions
+[ ] Implemented Consumer::attach()
+[ ] Implemented Consumer::get()
+[ ] Implemented Consumer::get_valid_last()
+[ ] Implemented Consumer::is_symbol_ready()
+[ ] Implemented Consumer::all_symbols_ready()
+[ ] Implemented proper cleanup (Drop trait)
+[ ] Added to centralized mappings (if exists)
+
+ALGORITHM CORRECTNESS
+[ ] Handles empty window correctly
+[ ] Handles single element correctly
+[ ] Evicts old data by time
+[ ] Handles capacity overflow
+[ ] Updates running state incrementally
+[ ] Maintains algorithm invariants
+[ ] Produces correct output (verified vs naive)
+
+STATE PERSISTENCE (if applicable)
+[ ] Implemented save_state()
+[ ] Implemented load_state()
+[ ] Implemented background persistence thread
+[ ] Implemented graceful shutdown (ctrlc)
+[ ] Used atomic writes (temp file + rename)
+[ ] Validated config on load
+[ ] Supports per-symbol format
+
+TESTING
+[ ] Test producer create/drop
+[ ] Test consumer attach/detach
+[ ] Test single-process operation
+[ ] Test multi-process operation (if applicable)
+[ ] Test overrun detection
+[ ] Test cursor initialization
+[ ] Test algorithm correctness vs naive
+[ ] Test edge cases (empty, single, overflow)
+[ ] Test state persistence (if applicable)
+[ ] Test performance (meets targets)
+[ ] Added Python equivalence tests (CRITICAL)
+[ ] Added to test suite
+
+INTEGRATION
+[ ] Read unifying_api_instructions.txt
+[ ] Read general_instructions.txt
+[ ] Follows all patterns from instructions
+[ ] Added version notes to file
+[ ] Created run script in scripts/
+[ ] Updated CLAUDE.md (if new test suite)
+
+DOCUMENTATION
+[ ] Rustdoc for all public functions
+[ ] Module-level documentation
+[ ] Inline comments for complex logic
+[ ] References to papers/sources (if applicable)
+[ ] Usage examples in doctests
+
+PERFORMANCE
+[ ] Measured latency (meets targets)
+[ ] Measured throughput (meets targets)
+[ ] Verified #[inline] effectiveness
+[ ] Profiled hot paths (if needed)
+[ ] Memory usage is reasonable
+[ ] Used cargo bench for benchmarks
+
+DEPENDENCIES
+[ ] Searched for all usages of modified code
+[ ] Updated all dependents
+[ ] Ran full test suite (`cargo test --workspace`)
+[ ] No regressions introduced
+[ ] Verified against Python behavior
+
+================================================================================
+18. DYNAMIC PARAMETER UPDATES
+================================================================================
+
+# v1.0 2025-12-08: Added section for operators that support runtime parameter changes
+# Rationale: Some operators need to adapt parameters during hot path execution
+
+Some operators support dynamically changing initialization parameters at runtime.
+This enables adapting to changing market conditions without restarting the pipeline.
+
+18.1 OPERATORS WITH DYNAMIC PARAMETER SUPPORT
+---------------------------------------------
+
+| Operator | Parameter | Method | Description |
+|----------|-----------|--------|-------------|
+| NumberArithmeticProducer | number | set_number(f64) | Change scalar value used in arithmetic |
+
+18.2 IMPLEMENTATION PATTERN
+---------------------------
+
+When adding dynamic parameter support to an operator:
+
+1. **Add a public setter method**:
+   ```rust
+   impl NumberArithmeticProducer {
+       /// Dynamically update the number parameter.
+       ///
+       /// This is thread-safe for simple scalar updates.
+       pub fn set_number(&mut self, new_number: f64) {
+           self.number = new_number;  // Instance state
+           unsafe {
+               (*self.header).number = new_number;  // Shared memory header
+           }
+       }
+
+       /// Get current number value.
+       pub fn get_number(&self) -> f64 {
+           self.number
+       }
+   }
+   ```
+
+2. **Update BOTH instance state AND header state**:
+   - Instance state (`self.xxx`) for local access
+   - Header state (`(*self.header).xxx`) for persistence and cross-process visibility
+
+3. **Document thread safety**:
+   - Simple scalar updates (f64, i64) are atomic on x86_64
+   - Complex state updates may need `Mutex` or atomic operations
+
+4. **Add version note** documenting the new capability
+
+18.3 USAGE EXAMPLE
+------------------
+
+```rust
+use streaming::operators::number_arithmetic::NumberArithmeticProducer;
+
+// Create operator with initial parameter
+let mut producer = NumberArithmeticProducer::create(
+    "scale",
+    &["BTCUSDT".to_string()],
+    "tob_{symbol}",
+    "price",
+    100.0,  // Initial value
+    NumberOp::Mul,
+    "scaled_price",
+)?;
+
+// Initial processing
+producer.poll(false);
+
+// Later, adapt to new conditions
+producer.set_number(200.0);  // Now multiplies by 200 instead of 100
+producer.poll(false);
+
+// Verify current value
+assert_eq!(producer.get_number(), 200.0);
+```
+
+18.4 WHEN TO ADD DYNAMIC PARAMETER SUPPORT
+------------------------------------------
+
+Add dynamic parameter support when:
+- The parameter represents a threshold or coefficient that may need adjustment
+- The operator is used in adaptive algorithms (e.g., volatility-based sizing)
+- Changing the parameter should NOT require recreating the operator/SHM
+
+Do NOT add dynamic parameter support for:
+- Structural parameters (symbols, capacity, upstream_pattern)
+- Parameters that would require reallocating memory
+- Parameters that affect the FIELD_REGISTRY layout
+
+18.5 THREAD SAFETY CONSIDERATIONS
+---------------------------------
+
+For true multi-threaded safety, use atomics:
+```rust
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[repr(C)]
+struct SharedHeader {
+    // Store f64 as u64 for atomic operations
+    number_bits: AtomicU64,
+}
+
+impl NumberArithmeticProducer {
+    pub fn set_number(&self, new_number: f64) {
+        let bits = new_number.to_bits();
+        unsafe {
+            (*self.header).number_bits.store(bits, Ordering::Release);
+        }
+    }
+
+    pub fn get_number(&self) -> f64 {
+        let bits = unsafe {
+            (*self.header).number_bits.load(Ordering::Acquire)
+        };
+        f64::from_bits(bits)
+    }
+}
+```
+
+================================================================================
+19. RUST-SPECIFIC OPTIMIZATIONS
+================================================================================
+
+19.1 ZERO-COST ABSTRACTIONS
+---------------------------
+
+Use generic functions that monomorphize at compile time:
+```rust
+#[inline]
+fn process_array<T: Copy>(arr: &[T], mut f: impl FnMut(T)) {
+    for &item in arr {
+        f(item);
+    }
+}
+```
+
+19.2 SIMD AUTO-VECTORIZATION
+----------------------------
+
+Write simple loops that LLVM can auto-vectorize:
+```rust
+// This loop will auto-vectorize
+fn scale_array(arr: &mut [f64], scalar: f64) {
+    for x in arr.iter_mut() {
+        *x *= scalar;
+    }
+}
+```
+
+Check assembly: `cargo asm --release <module>::<function>`
+
+19.3 CACHE-LINE ALIGNMENT
+-------------------------
+
+Use `#[repr(align(64))]` for hot structures:
+```rust
+#[repr(align(64))]
+struct HotData {
+    value: f64,
+    count: u64,
+}
+```
+
+19.4 UNSAFE OPTIMIZATIONS
+-------------------------
+
+Use `unsafe` judiciously for zero-cost abstractions:
+```rust
+#[inline]
+unsafe fn get_unchecked(&self, idx: usize) -> f64 {
+    *self.values.get_unchecked(idx)
+}
+```
+
+**ALWAYS**:
+- Document why unsafe is needed
+- Verify safety invariants
+- Test thoroughly
+
+19.5 COMPILER HINTS
+-------------------
+
+Use `likely`/`unlikely` for branch prediction:
+```rust
+#[cold]
+fn handle_error() {
+    // Error path marked cold
+}
+
+#[inline]
+fn process(&self, x: f64) -> Option<f64> {
+    if x.is_nan() {
+        self.handle_error();  // Unlikely
+        return None;
+    }
+    Some(x * 2.0)  // Likely path
+}
+```
+
+19.6 PROFILE-GUIDED OPTIMIZATION
+--------------------------------
+
+Enable PGO for maximum performance:
+```toml
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+# For PGO:
+# 1. Build instrumented: RUSTFLAGS="-Cprofile-generate=/tmp/pgo-data" cargo build --release
+# 2. Run workload: ./target/release/my_app
+# 3. Build optimized: RUSTFLAGS="-Cprofile-use=/tmp/pgo-data" cargo build --release
+```
+
+19.7 MEMORY ORDERING
+-------------------
+
+Choose appropriate ordering for atomics:
+
+```rust
+use std::sync::atomic::Ordering;
+
+// Relaxed: No synchronization (statistics/counters)
+counter.fetch_add(1, Ordering::Relaxed);
+
+// Acquire: Reading cursors that guard data
+let prod_cursor = producer_cursor.load(Ordering::Acquire);
+
+// Release: Publishing data
+producer_cursor.store(next_seq, Ordering::Release);
+
+// SeqCst: Avoid unless necessary (expensive)
+// Only use for complex synchronization
+```
+
+19.8 HUGE PAGES
+--------------
+
+For large SHM regions, use huge pages:
+```rust
+use libc::{madvise, MADV_HUGEPAGE};
+
+unsafe {
+    madvise(
+        shm.as_ptr() as *mut libc::c_void,
+        shm.len(),
+        MADV_HUGEPAGE,
+    );
+}
+```
+
+================================================================================
+FINAL NOTES
+================================================================================
+
+1. ALWAYS prioritize correctness over performance
+   - Get the algorithm right first
+   - Optimize only after verification
+   - Profile before micro-optimizing
+
+2. ALWAYS write comprehensive tests
+   - Unit tests for all functions
+   - Integration tests for full workflows
+   - Python equivalence tests (MANDATORY)
+   - Benchmark tests for performance
+
+3. ALWAYS run full regression suite
+   - `cargo test --workspace`
+   - `cargo clippy --workspace -- -D warnings`
+   - `cargo bench`
+   - Catch integration issues early
+
+4. ALWAYS add documentation
+   - Rustdoc for public APIs
+   - Inline comments for complex logic
+   - Version notes for changes
+
+5. WHEN IN DOUBT:
+   - Look at existing operators (moments, ohlc_aggregator)
+   - Follow the patterns exactly
+   - Read the Python implementation
+   - Ask questions rather than guess
+
+6. REMEMBER:
+   - This is a HIGH-STAKES HFT system
+   - Bugs cost real money
+   - Rust gives us safety - USE IT
+   - Take your time, think deeply, verify thoroughly
+
+================================================================================
+REFERENCE IMPLEMENTATIONS (TODO - Add Once Available)
+================================================================================
+
+MUST READ before implementing:
+1. streaming/operators/time_series/moments.rs - Generic operator pattern
+2. streaming/aggregators/trade_aggregators/ohlc_aggregator.rs - Specific aggregator
+3. streaming/reducers/orderbook_reducers/sliding_time_tob.rs - Reducer pattern
+4. instructions/unifying_api_instructions.txt - API standards
+5. instructions/general_instructions.txt - Code quality standards
+
+ACKNOWLEDGE THAT YOU HAVE READ EVERY LINE BY REPLYING:
+"I HAVE READ THE RUST STREAMING OPERATOR INSTRUCTIONS AND WILL FOLLOW THEM."

@@ -1,0 +1,546 @@
+================================================================================
+                    PRICE MOMENTUM SIGNALS IN HFT - RESEARCH FILE
+================================================================================
+Research Date: 2025-11-25
+Theme: Price Momentum Signals in High-Frequency Trading
+Objective: Features with high linear correlation with midpoint price returns
+Target Horizons: 1s, 5s, 10s, 30s, 60s, 300s, 600s
+
+DEFINITION OF PRICE MOMENTUM:
+Price momentum refers to the tendency for prices to CONTINUE moving in the same
+direction - i.e., past returns predicting future returns in the SAME direction.
+This is distinct from:
+- Order flow impact (contemporaneous relationship)
+- Mean reversion (opposite direction)
+- Fair price estimation (current state)
+
+================================================================================
+                              PAPER 1
+================================================================================
+PAPER NAME: Market Intraday Momentum
+AUTHORS: Gao, Han, Li, Zhou (2018)
+SOURCE: Journal of Financial Economics
+
+PAPER DESCRIPTION:
+Seminal paper documenting that the first half-hour return predicts the last
+half-hour return in the same direction. Using S&P 500 ETF data from 1993-2013,
+they show predictive R² of 1.6% - matching or exceeding typical predictive
+values in finance. This is TRUE momentum (same-direction continuation).
+
+CORE CONCEPT:
+Institutional traders rebalance portfolios at market open and close. When
+rebalancing occurs in the same direction at both times, it generates intraday
+momentum. Stronger on volatile days, high volume days, recession days, and
+macro news release days.
+
+FEATURES:
+
+FEATURE_NAME: First_Half_Hour_Return
+DESCRIPTION: Return from previous close to 30 minutes after open. Predicts
+last half-hour return with R² ~1.6%.
+FORMULA:
+FHH_Return = (P_{t,30min} - P_{t-1,close}) / P_{t-1,close}
+
+FEATURE_NAME: Opening_Gap_Momentum
+DESCRIPTION: Overnight gap as momentum signal for intraday continuation.
+FORMULA:
+Opening_Gap = (P_{t,open} - P_{t-1,close}) / P_{t-1,close}
+
+FEATURE_NAME: Intraday_Momentum_Signal
+DESCRIPTION: Binary signal based on first half-hour direction.
+FORMULA:
+IMS = sign(FHH_Return)
+
+FEATURE_NAME: Volatility_Scaled_Intraday_Momentum
+DESCRIPTION: First half-hour return normalized by recent volatility.
+FORMULA:
+VSIM = FHH_Return / σ_realized
+
+================================================================================
+                              PAPER 2
+================================================================================
+PAPER NAME: Time Series Momentum
+AUTHORS: Moskowitz, Ooi, Pedersen (2012)
+SOURCE: Journal of Financial Economics
+
+PAPER DESCRIPTION:
+Documents time-series momentum across 58 liquid futures instruments. Shows
+that securities with positive returns over past periods tend to continue
+performing well. At short horizons, positive autocorrelation drives returns.
+
+CORE CONCEPT:
+Time series momentum (TSM) = tendency for asset's own past returns to predict
+future returns in the SAME direction. At short lookback periods, this exploits
+return autocorrelation. At longer horizons (~12 months), exploits drift.
+
+FEATURES:
+
+FEATURE_NAME: Time_Series_Momentum_Signal
+DESCRIPTION: Sign of cumulative past return as directional predictor.
+FORMULA:
+TSM_k = sign(Σ_{i=1}^k r_{t-i})
+(k = lookback periods)
+
+FEATURE_NAME: Volatility_Scaled_TSM
+DESCRIPTION: Past return scaled by volatility for risk-adjusted signal.
+FORMULA:
+VS_TSM = (Σ_{i=1}^k r_{t-i}) / σ_{lookback}
+
+FEATURE_NAME: Exponential_Momentum
+DESCRIPTION: Exponentially weighted past returns emphasizing recent data.
+FORMULA:
+EXP_MOM = Σ_{i=1}^k λ^i * r_{t-i}
+(λ = decay factor, typically 0.9-0.99)
+
+FEATURE_NAME: Momentum_Strength
+DESCRIPTION: Z-score of momentum signal relative to historical distribution.
+FORMULA:
+MOM_Z = (r_{t-k:t} - μ_historical) / σ_historical
+
+================================================================================
+                              PAPER 3
+================================================================================
+PAPER NAME: Intraday Time Series Momentum: Global Evidence
+AUTHORS: Li, Ghazi (2021)
+SOURCE: Journal of International Money and Finance
+
+PAPER DESCRIPTION:
+Examines intraday time series momentum (ITSM) across 16 developed markets.
+Shows ITSM is economically sizable and statistically significant. Finds ITSM
+is STRONGER when liquidity is low, volatility is high, and information arrives
+discretely - TRUE momentum driven by microstructure and behavioral factors.
+
+CORE CONCEPT:
+Short-term price continuation exists at intraday frequencies. This momentum
+is not arbitraged away due to transaction costs and limits to arbitrage.
+Behavioral factors (slow information diffusion) also contribute.
+
+FEATURES:
+
+FEATURE_NAME: Intraday_TSM
+DESCRIPTION: Time series momentum computed at intraday frequency.
+FORMULA:
+ITSM_n = sign(P_t - P_{t-n}) where n = intraday intervals
+
+FEATURE_NAME: Liquidity_Conditioned_Momentum
+DESCRIPTION: Momentum signal weighted by inverse liquidity (stronger when
+illiquid).
+FORMULA:
+LCM = TSM * (1/Liquidity) = TSM * Spread
+
+FEATURE_NAME: Volatility_Conditioned_Momentum
+DESCRIPTION: Momentum signal weighted by volatility (stronger in volatile
+periods).
+FORMULA:
+VCM = TSM * σ_realized
+
+FEATURE_NAME: Information_Arrival_Momentum
+DESCRIPTION: Momentum around discrete information events.
+FORMULA:
+IAM = TSM * 1{high_volume_event}
+
+================================================================================
+                              PAPER 4
+================================================================================
+PAPER NAME: Momentum Profits and Autocorrelation of Stock Returns
+AUTHORS: Lewellen (2002)
+SOURCE: Review of Financial Studies
+
+PAPER DESCRIPTION:
+Decomposes momentum profits using Lo-MacKinlay framework. Shows momentum arises
+from: (1) positive own-autocorrelation, (2) negative cross-serial correlation,
+(3) variation in expected returns. For HFT, component (1) is primary driver.
+
+CORE CONCEPT:
+Momentum = positive autocorrelation in returns. A stock with high return today
+is expected to have high returns in the future. This is the mathematical
+definition of momentum as serial correlation.
+
+FEATURES:
+
+FEATURE_NAME: Return_Autocorrelation_Lag1
+DESCRIPTION: First-order autocorrelation coefficient of returns.
+FORMULA:
+ρ_1 = Corr(r_t, r_{t-1}) = Cov(r_t, r_{t-1}) / Var(r)
+
+FEATURE_NAME: Lagged_Return
+DESCRIPTION: Previous period return as simplest momentum predictor.
+FORMULA:
+LR_k = r_{t-k}
+
+FEATURE_NAME: Cumulative_Lagged_Return
+DESCRIPTION: Sum of past k returns as momentum signal.
+FORMULA:
+CLR_k = Σ_{i=1}^k r_{t-i}
+
+FEATURE_NAME: Autocorrelation_Weighted_Return
+DESCRIPTION: Past returns weighted by their empirical autocorrelation.
+FORMULA:
+AWR = Σ_{i=1}^k ρ_i * r_{t-i}
+
+================================================================================
+                              PAPER 5
+================================================================================
+PAPER NAME: Dynamic Autocorrelation of Intraday Stock Returns
+AUTHORS: Multiple (2017)
+SOURCE: Finance Research Letters
+
+PAPER DESCRIPTION:
+Studies time-varying nature of intraday return autocorrelation. Shows positive
+autocorrelation (momentum) existed pre-2000 but has become negative (reversal)
+post-2000 due to HFT arbitrage. Important for understanding regime changes.
+
+CORE CONCEPT:
+Return autocorrelation is not constant - it varies with market conditions and
+has been arbitraged away at very short timescales. Post-2010, no significant
+autocorrelation found for timescales over 20 seconds in NYSE.
+
+FEATURES:
+
+FEATURE_NAME: Rolling_Autocorrelation
+DESCRIPTION: Time-varying autocorrelation estimated over rolling window.
+FORMULA:
+ρ_1(t) = Corr(r_s, r_{s-1}) for s ∈ [t-window, t]
+
+FEATURE_NAME: Regime_Adjusted_Momentum
+DESCRIPTION: Momentum signal that adapts to current autocorrelation regime.
+FORMULA:
+RAM = sign(ρ_1(t)) * r_{t-1}
+(Positive when autocorr > 0, reversal when < 0)
+
+FEATURE_NAME: Autocorrelation_Breakpoint
+DESCRIPTION: Indicator for regime change in autocorrelation structure.
+FORMULA:
+AB = 1{|ρ_1(t) - ρ_1(t-1)| > threshold}
+
+================================================================================
+                              PAPER 6
+================================================================================
+PAPER NAME: Why is Equity Order Flow So Persistent?
+AUTHORS: Toth, Eisler, Lillo, Bouchaud, Farmer (2015)
+SOURCE: Journal of Economic Dynamics and Control
+
+PAPER DESCRIPTION:
+Documents that signed order flow exhibits LONG-MEMORY persistence - buy orders
+follow buy orders, sell orders follow sell orders. Autocorrelation is positive
+out to tens of thousands of transactions. This is trade-level momentum.
+
+CORE CONCEPT:
+Order flow persistence = orders in the same direction cluster together.
+This creates momentum in trade flow that can predict price continuation.
+Long-memory process with non-integrable autocorrelation function.
+
+FEATURES:
+
+FEATURE_NAME: Signed_Order_Flow_Momentum
+DESCRIPTION: Cumulative signed order flow as momentum indicator.
+FORMULA:
+SOF_MOM = Σ_{i=1}^n sign(trade_i)
+(+1 for buy, -1 for sell)
+
+FEATURE_NAME: Order_Flow_Autocorrelation
+DESCRIPTION: Autocorrelation of trade signs.
+FORMULA:
+OFA = Corr(sign_t, sign_{t-1})
+
+FEATURE_NAME: Trade_Direction_Streak
+DESCRIPTION: Count of consecutive same-direction trades.
+FORMULA:
+TDS = max{n : sign_{t-i} = sign_t for all i ∈ [0,n]}
+
+FEATURE_NAME: Volume_Weighted_Order_Flow
+DESCRIPTION: Order flow momentum weighted by trade volume.
+FORMULA:
+VWOF = Σ_{i=1}^n sign(trade_i) * volume_i
+
+================================================================================
+                              PAPER 7
+================================================================================
+PAPER NAME: Time Series Momentum Trading Strategy and Autocorrelation
+          Amplification
+AUTHORS: Multiple (2015)
+SOURCE: ResearchGate / Quantitative Finance
+
+PAPER DESCRIPTION:
+Shows that momentum trading itself AMPLIFIES autocorrelation - when traders
+follow momentum strategies, their collective action reinforces the trend.
+This creates a self-fulfilling prophecy at short horizons.
+
+CORE CONCEPT:
+Momentum strategies exploit autocorrelation but also create it. Trend-following
+behavior generates positive feedback. This is relevant for understanding why
+momentum persists despite being well-known.
+
+FEATURES:
+
+FEATURE_NAME: Trend_Fitted_Momentum
+DESCRIPTION: Linear trend coefficient as more robust momentum signal.
+FORMULA:
+TFM = β from regression: P_i = α + β*i + ε
+(β > 0 indicates uptrend momentum)
+
+FEATURE_NAME: Trend_R_Squared
+DESCRIPTION: Goodness of fit of linear trend - measures trend strength.
+FORMULA:
+Trend_R2 = R² from P_i = α + β*i + ε
+
+FEATURE_NAME: Detrended_Price_Position
+DESCRIPTION: Current price relative to fitted trend.
+FORMULA:
+DPP = P_t - (α + β*t)
+
+FEATURE_NAME: Momentum_Acceleration
+DESCRIPTION: Second derivative of price - momentum of momentum.
+FORMULA:
+MA = r_t - r_{t-1}
+
+================================================================================
+                              PAPER 8
+================================================================================
+PAPER NAME: Daily Momentum and New Investors in Emerging Markets
+AUTHORS: Han, Li, Xiong (2025)
+SOURCE: Princeton / AEA
+
+PAPER DESCRIPTION:
+Documents daily momentum effect - one-day return of 0.37% (92.5% annualized)
+from sorting on previous day's return. Shows momentum exists even at daily
+frequency before reverting. Transaction costs work against detection.
+
+CORE CONCEPT:
+Even at daily frequency, there is short-lived momentum that persists for one
+day before reversing. The bid-ask bounce introduces negative autocorrelation
+that masks underlying positive momentum.
+
+FEATURES:
+
+FEATURE_NAME: Previous_Period_Return
+DESCRIPTION: Prior period return as predictor of current return.
+FORMULA:
+PPR = r_{t-1}
+
+FEATURE_NAME: Spread_Adjusted_Return
+DESCRIPTION: Return adjusted for bid-ask bounce to reveal true momentum.
+FORMULA:
+SAR = r_t + 0.5 * (Spread_t + Spread_{t-1})
+
+FEATURE_NAME: Net_of_Microstructure_Return
+DESCRIPTION: Return cleaned of microstructure noise.
+FORMULA:
+NMR = r_t - E[microstructure_noise]
+
+================================================================================
+                              PAPER 9
+================================================================================
+PAPER NAME: Beat the Market: Effective Intraday Momentum Strategy
+AUTHORS: Zarattini, Aziz, Barbon (2024)
+SOURCE: Swiss Finance Institute / SSRN
+
+PAPER DESCRIPTION:
+Practical implementation of intraday momentum for SPY achieving 19.6% annual
+return with Sharpe 1.33. Unlike academic studies limited to last 30 minutes,
+initiates positions on abnormal demand/supply imbalance signals.
+
+CORE CONCEPT:
+When intraday price action shows abnormal imbalance (trend initiation),
+momentum continuation is likely. Combines momentum with imbalance detection
+for practical trading signal.
+
+FEATURES:
+
+FEATURE_NAME: Intraday_Price_Range_Position
+DESCRIPTION: Current price position within intraday range.
+FORMULA:
+IPRP = (P_t - Low_intraday) / (High_intraday - Low_intraday)
+
+FEATURE_NAME: Abnormal_Return_Signal
+DESCRIPTION: Return exceeding normal variation as momentum trigger.
+FORMULA:
+ARS = 1{|r_t| > k * σ_normal}
+
+FEATURE_NAME: Breakout_Momentum
+DESCRIPTION: Momentum following price breakout from range.
+FORMULA:
+BM = sign(P_t - P_range_bound) * 1{P_t breaks range}
+
+FEATURE_NAME: VWAP_Trend_Signal
+DESCRIPTION: Price position relative to VWAP as trend indicator.
+FORMULA:
+VTS = sign(P_t - VWAP_t)
+
+================================================================================
+                    ADDITIONAL MOMENTUM-SPECIFIC FEATURES
+================================================================================
+
+FEATURE_NAME: Price_Velocity
+DESCRIPTION: Rate of price change (first derivative proxy).
+FORMULA:
+Velocity = (P_t - P_{t-k}) / k
+
+FEATURE_NAME: Price_Acceleration
+DESCRIPTION: Rate of change of velocity (second derivative).
+FORMULA:
+Acceleration = Velocity_t - Velocity_{t-1}
+
+FEATURE_NAME: Midpoint_Return_Momentum
+DESCRIPTION: Cumulative midpoint returns over lookback.
+FORMULA:
+MRM_k = Σ_{i=1}^k (Mid_t - Mid_{t-i}) / Mid_{t-i}
+
+FEATURE_NAME: Tick_Direction_Momentum
+DESCRIPTION: Net upticks minus downticks as momentum proxy.
+FORMULA:
+TDM = Σ_{i=1}^n sign(P_i - P_{i-1})
+
+FEATURE_NAME: VWAP_Return_Momentum
+DESCRIPTION: Momentum using VWAP instead of close price.
+FORMULA:
+VRM = (VWAP_t - VWAP_{t-k}) / VWAP_{t-k}
+
+FEATURE_NAME: High_Low_Midpoint_Momentum
+DESCRIPTION: Momentum of high-low midpoint (reduces noise).
+FORMULA:
+HLMM = ((H_t + L_t)/2 - (H_{t-k} + L_{t-k})/2) / ((H_{t-k} + L_{t-k})/2)
+
+FEATURE_NAME: Signed_Volume_Momentum
+DESCRIPTION: Cumulative signed volume as momentum proxy.
+FORMULA:
+SVM = Σ sign(r_i) * Vol_i
+
+FEATURE_NAME: Buy_Sell_Volume_Momentum
+DESCRIPTION: Momentum in buy vs sell volume imbalance.
+FORMULA:
+BSVM = (BuyVol_t - SellVol_t) - (BuyVol_{t-k} - SellVol_{t-k})
+
+================================================================================
+                         IMPORTANT CLARIFICATIONS
+================================================================================
+
+WHAT IS TRUE MOMENTUM (included above):
+- Return autocorrelation (past returns predict same-direction future returns)
+- Trend continuation signals
+- Order flow persistence (same-direction trades cluster)
+- Intraday continuation patterns
+
+WHAT IS NOT MOMENTUM (excluded from this file):
+- Order Book Imbalance (OBI) - predicts price but not from past price movement
+- Order Flow Imbalance (OFI) - contemporaneous price impact, not momentum
+- Micro-Price (Stoikov) - fair value estimation from current state
+- VPIN - toxicity detection, not momentum
+- Liquidity measures - affect momentum but aren't momentum themselves
+- Mean reversion signals - opposite of momentum
+
+================================================================================
+                              SUMMARY
+================================================================================
+
+TRUE PRICE MOMENTUM FEATURES FOR HFT (prioritized by research support):
+
+1. RETURN-BASED MOMENTUM:
+   - Lagged_Return (simplest, most documented)
+   - Cumulative_Lagged_Return
+   - Volatility_Scaled_TSM (risk-adjusted)
+   - Time_Series_Momentum_Signal
+
+2. INTRADAY-SPECIFIC MOMENTUM:
+   - First_Half_Hour_Return (Gao et al., R² ~1.6%)
+   - Opening_Gap_Momentum
+   - Intraday_TSM
+
+3. TREND FEATURES:
+   - Trend_Fitted_Momentum (β coefficient)
+   - Price_Velocity
+   - VWAP_Trend_Signal
+
+4. ORDER FLOW PERSISTENCE:
+   - Signed_Order_Flow_Momentum
+   - Trade_Direction_Streak
+   - Volume_Weighted_Order_Flow
+
+5. DERIVED/ENHANCED:
+   - Regime_Adjusted_Momentum
+   - Liquidity_Conditioned_Momentum
+   - Spread_Adjusted_Return
+
+KEY ACADEMIC FINDINGS:
+- Intraday momentum: ~1.6% predictive R² (Gao et al.)
+- Autocorrelation at short horizons has been arbitraged away post-2010
+- Order flow exhibits long-memory persistence
+- Momentum stronger in volatile, illiquid conditions
+- Bid-ask bounce masks true momentum signal
+
+================================================================================
+                           END OF RESEARCH FILE
+================================================================================
+
+=== RESEARCH MEMORY LOG ===
+Theme: Price Momentum Signals in HFT
+Started: 2025-11-25
+
+=== TASK UNDERSTANDING ===
+- Goal: Find academic papers on price momentum signals in high-frequency trading
+- Purpose: Extract features with high linear correlation with price returns
+- Target horizons: 1s, 5s, 10s, 30s, 60s, 300s, 600s midpoint price returns
+- Available data: Orderbook L1-L25, Trade OHLCV, Buy/Sell trade data
+
+=== RESEARCH PROGRESS ===
+
+[2025-11-25] Initial web search completed.
+
+FIRST DRAFT - PROBLEMS IDENTIFIED:
+Many papers were NOT about true price momentum:
+- Cont et al. OFI = contemporaneous impact, NOT momentum
+- Stoikov Micro-Price = fair price estimation, NOT momentum
+- VPIN = toxicity detection, NOT momentum
+- Lee-Ready = classification algorithm (tool), NOT momentum signal
+- Pastor-Stambaugh = REVERSALS, opposite of momentum!
+
+[2025-11-25] CRITICAL REVIEW - User challenged relevance
+
+DEFINITION OF TRUE MOMENTUM:
+Past returns predicting SAME-DIRECTION future returns (autocorrelation)
+
+CORRECTION APPLIED:
+- Removed non-momentum papers
+- Searched specifically for momentum/autocorrelation papers
+- Added: Gao et al. (Intraday Momentum), Li & Ghazi (Global ITSM)
+- Added: Order flow persistence literature
+- Clearly documented what IS vs IS NOT momentum
+
+REVISED OUTPUT SUMMARY:
+- 9 papers focused on TRUE price momentum
+- ~40 momentum-specific features with formulas
+- Categories: Return-based, Intraday, Trend, Order Flow Persistence
+- Key finding: Autocorrelation <20s arbitraged away post-2010 (important caveat!)
+
+FINAL FILE: .tmp/FEATURE_RESEARCH/PRICE_MOMENTUM.txt
+
+Research completed. The file has been created at: PRICE_MOMENTUM.txt Summary of Research:
+Category	Papers	Key Features
+Order Book Imbalance	Cont et al. (2014), Stoikov (2018), Xu (2015)	OFI, Micro-Price, Volume Imbalance, Depth Imbalance
+Trade Flow	NBER (2022), Lee-Ready (1991), VPIN (2010)	Transaction Imbalance, Signed Trade Flow, Trading Polarity
+Return Momentum	Lewellen (2002), Moskowitz et al. (2012)	Lagged Returns, Autocorrelation, Trend Signal
+Multi-Level	Oxford MLOFI	Aggregate Book Imbalance, Depth-Weighted OFI
+Key Findings:
+Order Flow Imbalance (Cont et al.) achieves R² ~65% for contemporaneous price changes
+Transaction Imbalance is the top predictor for 5-second returns (10.5% R²)
+Micro-Price (Stoikov) is empirically better than mid-price for short-term prediction
+Volume imbalance's predictive power is "the worst-kept secret of HFT"
+12 papers analyzed, 40+ features extracted with formulas - all aligned with your available data (L1-L25 orderbook, Trade OHLCV, Buy/Sell split).
+
+Research file revised. Here's what I corrected: Papers REMOVED (not true momentum):
+Paper	Why Removed
+Cont et al. (OFI)	Contemporaneous price impact, not momentum
+Stoikov (Micro-Price)	Fair value estimation from current state
+VPIN	Trade toxicity detection
+Lee-Ready	Classification tool, not a signal
+Pastor-Stambaugh	About reversals - opposite of momentum!
+Papers ADDED (true momentum):
+Paper	Why Included
+Gao et al. (2018)	Intraday momentum - first half-hour predicts last half-hour (R² ~1.6%)
+Li & Ghazi (2021)	Global intraday TSM - stronger when illiquid/volatile
+Toth et al. (2015)	Order flow persistence - long-memory autocorrelation
+Han et al. (2025)	Daily momentum - 0.37% one-day return
+Key distinction made clear:
+TRUE MOMENTUM = past returns predict same-direction future returns (autocorrelation)
+NOT MOMENTUM = order book imbalance, fair price estimation, contemporaneous impact
+Important caveat documented: Post-2010, autocorrelation at timescales <20 seconds has been arbitraged away in NYSE. This is critical context for your 1s-10s targets. File updated at PRICE_MOMENTUM.txt

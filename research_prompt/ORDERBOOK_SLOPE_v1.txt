@@ -1,0 +1,642 @@
+================================================================================
+ORDERBOOK SLOPE / SHAPE RESEARCH
+================================================================================
+Theme: Orderbook microstructure - orderbook slope/shape to analyze liquidity
+       distribution across levels
+Target: Features with high linear correlation with 1s, 5s, 10s, 30s, 60s,
+        300s, 600s midpoint price returns
+Available Data: Orderbook L1-L25 prices/quantities, Trade data (OHLCV, VWAP,
+                count), Buy/Sell trade splits
+
+NOTE: This research focuses specifically on features that measure the SLOPE
+and SHAPE of the orderbook, and how liquidity is DISTRIBUTED across price
+levels. Features related to order flow dynamics, spreads, or fair value
+estimation are excluded to maintain focus on the core theme.
+
+================================================================================
+PAPER 1: "Order Book Slope and Price Volatility"
+================================================================================
+AUTHORS: Huu Nhan Duong, Petko S. Kalev
+PUBLICATION: Conference paper, Australian Stock Exchange study
+
+PAPER DESCRIPTION:
+This paper directly investigates the information content of the orderbook slope
+on the Australian Stock Exchange. The authors document a negative relationship
+between future volatility and variations in liquidity provision as captured by
+the order book slope. A key finding is that the bid slope is more informative
+than the ask slope, and that institutional investors' limit orders are more
+informative about future permanent volatility than individual orders.
+
+CORE CONCEPT:
+The slope of the orderbook represents how liquidity is distributed across price
+levels. A steep slope indicates concentrated liquidity near the best prices
+(thin book deeper in), while a flat slope indicates distributed liquidity
+across levels (deep book throughout). The slope captures the elasticity of
+supply/demand - how much additional volume is available as price moves away
+from best bid/ask.
+
+FEATURES:
+
+FEATURE_NAME: Bid Slope (Næs-Skjeltorp Method)
+DESCRIPTION: Measures the rate of change of cumulative bid depth with respect
+to price distance from the best bid. Higher slope means more liquidity becomes
+available as price drops further below best bid.
+FORMULA:
+Bid_Slope = (1/K) * sum_{k=2}^{K} [(V_k^B - V_{k-1}^B) / (P_{k-1}^B - P_k^B)]
+where:
+  V_k^B = volume at bid level k
+  P_k^B = price at bid level k
+  K = number of bid levels (e.g., 25)
+
+Alternative (cumulative volume based):
+Bid_Slope_Cumulative = (1/K) * sum_{k=1}^{K} [CumV_k^B / (Mid - P_k^B)]
+where CumV_k^B = sum of volumes from level 1 to k
+
+FEATURE_NAME: Ask Slope (Næs-Skjeltorp Method)
+DESCRIPTION: Measures the rate of change of cumulative ask depth with respect
+to price distance from the best ask.
+FORMULA:
+Ask_Slope = (1/K) * sum_{k=2}^{K} [(V_k^A - V_{k-1}^A) / (P_k^A - P_{k-1}^A)]
+where:
+  V_k^A = volume at ask level k
+  P_k^A = price at ask level k
+
+FEATURE_NAME: Combined LOB Slope
+DESCRIPTION: Average of bid and ask slopes, representing overall orderbook
+steepness. Higher value indicates more liquidity available away from mid.
+FORMULA:
+LOB_Slope = (Bid_Slope + Ask_Slope) / 2
+
+FEATURE_NAME: Slope Imbalance (Slope Asymmetry)
+DESCRIPTION: Difference between bid and ask slopes. Positive value means bid
+side has steeper slope (more depth available on downside). This asymmetry
+predicts price direction.
+FORMULA:
+Slope_Imbalance = Bid_Slope - Ask_Slope
+
+FEATURE_NAME: Normalized Slope Imbalance
+DESCRIPTION: Slope imbalance normalized by total slope for comparability.
+FORMULA:
+Norm_Slope_Imbalance = (Bid_Slope - Ask_Slope) / (Bid_Slope + Ask_Slope)
+
+
+================================================================================
+PAPER 2: "Asymmetric Effects of the Limit Order Book on Price Dynamics"
+================================================================================
+AUTHORS: Tolga Cenesizoglu, Georges Dionne, Xiaozhou Zhou
+PUBLICATION: Journal of Empirical Finance (2016)
+
+PAPER DESCRIPTION:
+This paper examines whether different parts of the LOB affect future price
+dynamics asymmetrically. The authors distinguish between the ask and bid sides,
+and between lower (near best) and higher (far from best) levels. They use
+slope defined as the ratio of the change in price to the change in cumulative
+quantity (depth) available at two given levels. Ignoring these asymmetric
+effects could lower daily profits by about 25 basis points.
+
+CORE CONCEPT:
+The shape of the orderbook varies across different regions (near vs. far,
+bid vs. ask), and each region has different predictive power for price
+movements. Measuring slope at different depth levels captures the local
+curvature and liquidity structure of the book.
+
+FEATURES:
+
+FEATURE_NAME: Near-Level Slope (Levels 1-5)
+DESCRIPTION: Slope computed using only the first few levels closest to the
+best bid/ask. Captures immediate liquidity availability.
+FORMULA:
+Near_Bid_Slope = (CumV_5^B - V_1^B) / (P_1^B - P_5^B)
+Near_Ask_Slope = (CumV_5^A - V_1^A) / (P_5^A - P_1^A)
+where CumV_5 = cumulative volume up to level 5
+
+FEATURE_NAME: Far-Level Slope (Levels 10-25)
+DESCRIPTION: Slope computed using levels farther from the best bid/ask.
+Captures deeper liquidity structure.
+FORMULA:
+Far_Bid_Slope = (CumV_25^B - CumV_10^B) / (P_10^B - P_25^B)
+Far_Ask_Slope = (CumV_25^A - CumV_10^A) / (P_25^A - P_10^A)
+
+FEATURE_NAME: Near-to-Far Slope Ratio
+DESCRIPTION: Ratio of near slope to far slope. High ratio indicates liquidity
+concentrated near best prices; low ratio indicates more uniform distribution.
+FORMULA:
+Bid_Near_Far_Ratio = Near_Bid_Slope / Far_Bid_Slope
+Ask_Near_Far_Ratio = Near_Ask_Slope / Far_Ask_Slope
+
+FEATURE_NAME: Level-Pair Slope
+DESCRIPTION: Slope computed between any two specific levels. Allows analysis
+of local curvature at different depths.
+FORMULA:
+Slope_{i,j}^B = (CumV_j^B - CumV_i^B) / (P_i^B - P_j^B)  for j > i
+Slope_{i,j}^A = (CumV_j^A - CumV_i^A) / (P_j^A - P_i^A)  for j > i
+
+FEATURE_NAME: Scaled Depth Difference (SDD)
+DESCRIPTION: Normalized difference between total ask and bid depth. Captures
+overall depth imbalance across the book.
+FORMULA:
+SDD = 2 * (Total_Ask_Depth - Total_Bid_Depth) / (Total_Ask_Depth + Total_Bid_Depth)
+Range: [-1, 1] where positive indicates more ask depth
+
+
+================================================================================
+PAPER 3: "Market Liquidity and Convexity of Order-Book"
+================================================================================
+AUTHORS: Kenan Qiao
+PUBLICATION: arXiv (2012), Shanghai Stock Exchange study
+
+PAPER DESCRIPTION:
+This paper studies the shape (convexity vs. concavity) of the orderbook. The
+author finds that book shape varies across markets - some show convex curves
+(matching Glosten 1994 theory), others show concave curves (Paris Bourse),
+and some are approximately linear. The shape has implications for price impact
+and optimal execution.
+
+CORE CONCEPT:
+Beyond first-order slope, the second-order curvature (convexity) of the
+orderbook provides additional information about liquidity structure. A convex
+book means liquidity accelerates as you move away from best prices; a concave
+book means liquidity decelerates. This affects how large orders impact price.
+
+FEATURES:
+
+FEATURE_NAME: Book Convexity (Second Derivative of Depth)
+DESCRIPTION: Measures whether the depth curve is convex (bowl-shaped) or
+concave (hump-shaped). Computed as average second difference of cumulative
+volume with respect to price.
+FORMULA:
+Convexity = (1/(K-2)) * sum_{k=2}^{K-1} [V_{k+1} - 2*V_k + V_{k-1}]
+Positive = concave (depth growth slows down away from best)
+Negative = convex (depth growth accelerates away from best)
+
+FEATURE_NAME: Bid Convexity
+DESCRIPTION: Convexity measure for the bid side specifically.
+FORMULA:
+Bid_Convexity = (1/(K-2)) * sum_{k=2}^{K-1} [V_{k+1}^B - 2*V_k^B + V_{k-1}^B]
+
+FEATURE_NAME: Ask Convexity
+DESCRIPTION: Convexity measure for the ask side specifically.
+FORMULA:
+Ask_Convexity = (1/(K-2)) * sum_{k=2}^{K-1} [V_{k+1}^A - 2*V_k^A + V_{k-1}^A]
+
+FEATURE_NAME: Convexity Asymmetry
+DESCRIPTION: Difference in shape between bid and ask sides. Captures
+asymmetric liquidity provision patterns.
+FORMULA:
+Convexity_Asymmetry = Bid_Convexity - Ask_Convexity
+
+FEATURE_NAME: Depth Acceleration at Level K
+DESCRIPTION: Local second derivative at a specific level, measuring how
+quickly depth is changing at that point.
+FORMULA:
+Depth_Accel_k = (V_{k+1} - 2*V_k + V_{k-1}) / (delta_P)^2
+where delta_P = average price gap between levels
+
+
+================================================================================
+PAPER 4: "Understanding Limit Order Book Depth"
+================================================================================
+AUTHORS: Academic working paper
+PUBLICATION: Boston College working paper series
+
+PAPER DESCRIPTION:
+This paper examines the determinants of orderbook depth at various price levels.
+It analyzes how adverse selection impacts depth offered at different levels,
+finding that the drop in depths at levels further in the book is more pronounced
+than at the best price when trade informativeness increases.
+
+CORE CONCEPT:
+Depth distribution across levels is not uniform and changes based on market
+conditions. Analyzing the pattern of depth across levels reveals information
+about informed trading and expected price movements.
+
+FEATURES:
+
+FEATURE_NAME: Depth at Level K
+DESCRIPTION: Raw volume available at each price level. Foundation for all
+slope/shape analysis.
+FORMULA:
+Depth_K^B = V_K^B (volume at bid level K)
+Depth_K^A = V_K^A (volume at ask level K)
+
+FEATURE_NAME: Cumulative Depth at Level K
+DESCRIPTION: Total volume available from best price up to level K.
+FORMULA:
+CumDepth_K^B = sum_{k=1}^{K} V_k^B
+CumDepth_K^A = sum_{k=1}^{K} V_k^A
+
+FEATURE_NAME: Depth Ratio Between Levels
+DESCRIPTION: Ratio of depth at far level to depth at near level. Shows how
+depth is distributed.
+FORMULA:
+Depth_Ratio_i_j = V_j / V_i  (for j > i)
+Example: Depth_Ratio_1_10 = V_10 / V_1
+
+FEATURE_NAME: Depth Decay Rate
+DESCRIPTION: Exponential decay parameter fitted to depth across levels.
+Higher decay = more concentrated near best price.
+FORMULA:
+Fitted model: V_k = V_1 * exp(-lambda * k)
+Decay_Rate = lambda (estimated via regression)
+
+FEATURE_NAME: Depth Concentration Ratio
+DESCRIPTION: Proportion of total depth within first N levels.
+FORMULA:
+Depth_Concentration_N = CumDepth_N / CumDepth_25
+
+
+================================================================================
+PAPER 5: "Hasbrouck and Seppi (2001) - Common Factors in Prices, Order Flows
+          and Liquidity"
+================================================================================
+AUTHORS: Joel Hasbrouck, Duane J. Seppi
+PUBLICATION: Journal of Financial Economics
+
+PAPER DESCRIPTION:
+This paper introduces quote-based measures of orderbook liquidity using the
+relationship between prices and depths at multiple levels. The quote slope
+measures capture how the price-depth relationship varies across the book.
+
+CORE CONCEPT:
+The relationship between quoted prices and available depths can be summarized
+as a "quote slope" - a standardized measure of how much depth is available
+per unit of price distance from the midpoint.
+
+FEATURES:
+
+FEATURE_NAME: Quote Slope
+DESCRIPTION: Bid-ask spread divided by log of total depth. Lower values
+indicate better liquidity (more depth relative to spread).
+FORMULA:
+Quote_Slope = (P_ask - P_bid) / (log(V_1^B) + log(V_1^A))
+
+FEATURE_NAME: Log Quote Slope
+DESCRIPTION: Log of spread ratio divided by log of total depth.
+FORMULA:
+Log_Quote_Slope = log(P_ask / P_bid) / (log(V_1^B) + log(V_1^A))
+
+FEATURE_NAME: Multi-Level Quote Slope
+DESCRIPTION: Quote slope extended to multiple levels.
+FORMULA:
+Quote_Slope_K = (P_K^A - P_K^B) / (log(CumV_K^B) + log(CumV_K^A))
+
+FEATURE_NAME: Cumulative Depth per Price Distance
+DESCRIPTION: Cumulative depth at level K divided by price distance from mid.
+Direct measure of how much liquidity is available per unit price move.
+FORMULA:
+Depth_Per_Distance_K^B = CumV_K^B / (Mid - P_K^B)
+Depth_Per_Distance_K^A = CumV_K^A / (P_K^A - Mid)
+
+
+================================================================================
+PAPER 6: "Forecasting Quoted Depth With the Limit Order Book"
+================================================================================
+AUTHORS: Frontiers in Artificial Intelligence publication (2021)
+PUBLICATION: Frontiers in AI
+
+PAPER DESCRIPTION:
+This paper investigates whether deeper layers of the orderbook provide useful
+information for predicting quoted depth. The research indicates that including
+information from layers beyond the best bid/ask improves prediction accuracy
+from 49.33% (best layer only) to 67.11% (multiple layers).
+
+CORE CONCEPT:
+The deeper layers of the orderbook contain predictive information about future
+liquidity and price movements. Analyzing the shape and distribution of depth
+across all available levels provides more signal than just looking at best
+bid/ask.
+
+FEATURES:
+
+FEATURE_NAME: Depth Profile Vector
+DESCRIPTION: Vector of depths at each level, capturing the full shape of the
+orderbook.
+FORMULA:
+Depth_Profile_Bid = [V_1^B, V_2^B, ..., V_25^B]
+Depth_Profile_Ask = [V_1^A, V_2^A, ..., V_25^A]
+
+FEATURE_NAME: Normalized Depth Profile
+DESCRIPTION: Depth at each level as proportion of total depth.
+FORMULA:
+Norm_Depth_k = V_k / sum_{i=1}^{25} V_i
+
+FEATURE_NAME: Depth Entropy
+DESCRIPTION: Shannon entropy of depth distribution. High entropy = uniform
+distribution; low entropy = concentrated distribution.
+FORMULA:
+Depth_Entropy = -sum_{k=1}^{K} p_k * log(p_k)
+where p_k = V_k / Total_Volume
+
+FEATURE_NAME: Depth Gini Coefficient
+DESCRIPTION: Inequality measure of depth distribution. 0 = perfectly uniform;
+1 = all depth at one level.
+FORMULA:
+Gini = (2 * sum_{k=1}^{K} k * V_k) / (K * sum V_k) - (K+1)/K
+
+
+================================================================================
+PAPER 7: "The Order Book as a Queueing System: Average Depth and Influence
+          of the Size of Limit Orders"
+================================================================================
+AUTHORS: HAL Science (French research archive)
+PUBLICATION: arXiv:1311.5661
+
+PAPER DESCRIPTION:
+This paper models the orderbook as a queueing system and derives analytical
+formulas for the shape (depth) of a continuous order book model. The shape
+relates to the probability of execution of limit orders and follows laws of
+conservation of order flows.
+
+CORE CONCEPT:
+The equilibrium shape of the orderbook can be derived from the balance between
+order arrivals and executions. The resulting depth curve follows predictable
+patterns that can be characterized mathematically.
+
+FEATURES:
+
+FEATURE_NAME: Theoretical Depth Shape Deviation
+DESCRIPTION: Deviation of actual depth from theoretical equilibrium shape.
+Large deviations may predict reversion.
+FORMULA:
+Shape_Deviation_k = V_k^actual - V_k^theoretical
+where V_k^theoretical derived from equilibrium model
+
+FEATURE_NAME: Depth-to-Theoretical Ratio
+DESCRIPTION: Ratio of actual depth to expected equilibrium depth at each level.
+FORMULA:
+Depth_Ratio_k = V_k^actual / V_k^theoretical
+
+FEATURE_NAME: Shape Distortion Index
+DESCRIPTION: Aggregate measure of how much the current shape deviates from
+equilibrium across all levels.
+FORMULA:
+Distortion = sqrt(sum_{k=1}^{K} (V_k^actual - V_k^theoretical)^2 / K)
+
+
+================================================================================
+PAPER 8: "Cao, Hansch, and Wang (2004) - The Informational Content of an
+          Open Limit Order Book"
+================================================================================
+AUTHORS: Charles Cao, Oliver Hansch, Xiaoxin Wang
+PUBLICATION: Review of Financial Studies
+
+PAPER DESCRIPTION:
+This paper develops measures that incorporate information from multiple levels
+of the orderbook and examines their predictive power for short-term price
+movements. They find that depth-weighted measures across levels outperform
+measures using only best bid/ask.
+
+CORE CONCEPT:
+Aggregating information across multiple levels using appropriate weighting
+schemes captures the full shape of the orderbook and improves price prediction.
+
+FEATURES:
+
+FEATURE_NAME: Volume-Weighted Average Price Distance (Bid)
+DESCRIPTION: Average price distance from mid, weighted by volume at each level.
+Captures the "center of mass" of bid liquidity.
+FORMULA:
+VWAP_Distance_Bid = sum_{k=1}^{K} [V_k^B * (Mid - P_k^B)] / sum V_k^B
+
+FEATURE_NAME: Volume-Weighted Average Price Distance (Ask)
+DESCRIPTION: Average price distance from mid, weighted by volume at each level.
+FORMULA:
+VWAP_Distance_Ask = sum_{k=1}^{K} [V_k^A * (P_k^A - Mid)] / sum V_k^A
+
+FEATURE_NAME: VWAP Distance Imbalance
+DESCRIPTION: Difference in weighted average distances. Positive means bid
+liquidity is closer to mid than ask liquidity.
+FORMULA:
+VWAP_Distance_Imbalance = VWAP_Distance_Ask - VWAP_Distance_Bid
+
+FEATURE_NAME: Depth-Weighted Price (Multi-Level)
+DESCRIPTION: Volume-weighted average price across K levels.
+FORMULA:
+WP = sum_{k=1}^{K} (P_k^B * V_k^B + P_k^A * V_k^A) / sum_{k=1}^{K} (V_k^B + V_k^A)
+
+FEATURE_NAME: Depth-Weighted Price Deviation from Mid
+DESCRIPTION: How far the depth-weighted price is from the simple midpoint.
+Indicates skew in liquidity distribution.
+FORMULA:
+WP_Deviation = WP - Mid
+
+
+================================================================================
+ADDITIONAL SLOPE/SHAPE FEATURES DERIVED FROM LITERATURE
+================================================================================
+
+FEATURE_NAME: Depth Imbalance at Level K
+DESCRIPTION: Normalized difference between bid and ask depth at specific level.
+Shows liquidity asymmetry at each depth.
+FORMULA:
+Depth_Imbalance_K = (V_K^B - V_K^A) / (V_K^B + V_K^A)
+Range: [-1, 1]
+
+FEATURE_NAME: Cumulative Depth Imbalance at Level K
+DESCRIPTION: Normalized difference of cumulative depths up to level K.
+FORMULA:
+Cum_Depth_Imbalance_K = (CumV_K^B - CumV_K^A) / (CumV_K^B + CumV_K^A)
+
+FEATURE_NAME: Depth Imbalance Slope
+DESCRIPTION: How depth imbalance changes across levels. Measures whether
+imbalance grows or shrinks as you go deeper in the book.
+FORMULA:
+Imbalance_Slope = (Depth_Imbalance_25 - Depth_Imbalance_1) / 24
+
+FEATURE_NAME: Depth Within Percentage of Mid
+DESCRIPTION: Total depth within X% of the mid-price. Measures near-the-money
+liquidity.
+FORMULA:
+Depth_Within_X% = sum of all V_k where |P_k - Mid|/Mid <= X%
+Typical values: X = 0.1%, 0.5%, 1%, 2%
+
+FEATURE_NAME: Exponentially Weighted Depth
+DESCRIPTION: Total depth weighted by exponential decay from best price.
+Gives more importance to near-the-money levels.
+FORMULA:
+EW_Depth_Bid = sum_{k=1}^{K} V_k^B * exp(-lambda * (k-1))
+EW_Depth_Ask = sum_{k=1}^{K} V_k^A * exp(-lambda * (k-1))
+where lambda is decay parameter (e.g., 0.1 to 0.5)
+
+FEATURE_NAME: Exponentially Weighted Depth Imbalance
+DESCRIPTION: Imbalance computed using exponentially weighted depths.
+FORMULA:
+EW_Depth_Imbalance = (EW_Depth_Bid - EW_Depth_Ask) / (EW_Depth_Bid + EW_Depth_Ask)
+
+FEATURE_NAME: Price-Weighted Depth
+DESCRIPTION: Depth weighted by price distance from mid. Gives more weight to
+levels farther from mid.
+FORMULA:
+PW_Depth_Bid = sum_{k=1}^{K} V_k^B * (Mid - P_k^B)
+PW_Depth_Ask = sum_{k=1}^{K} V_k^A * (P_k^A - Mid)
+
+FEATURE_NAME: Book Pressure (Gravity Model)
+DESCRIPTION: Net "pressure" on price based on depth and inverse distance.
+Closer, larger depth exerts more pressure.
+FORMULA:
+Book_Pressure = sum_k [V_k^B / (Mid - P_k^B)] - sum_k [V_k^A / (P_k^A - Mid)]
+
+FEATURE_NAME: Relative Depth Change Across Levels
+DESCRIPTION: Percentage change in depth from one level to the next.
+FORMULA:
+Rel_Depth_Change_k = (V_{k+1} - V_k) / V_k
+
+FEATURE_NAME: Depth Momentum (Level to Level)
+DESCRIPTION: Whether depth is increasing or decreasing as you go deeper.
+Count of positive vs negative level-to-level changes.
+FORMULA:
+Depth_Momentum = sum_{k=1}^{K-1} sign(V_{k+1} - V_k) / (K-1)
+Range: [-1, 1]
+
+
+================================================================================
+SUMMARY OF KEY SLOPE/SHAPE FEATURES FOR IMPLEMENTATION
+================================================================================
+
+Based on the research, focusing strictly on orderbook slope/shape and liquidity
+distribution, the following features are most relevant:
+
+PRIMARY SLOPE FEATURES:
+1. Bid_Slope - Elasticity of bid depth with respect to price
+2. Ask_Slope - Elasticity of ask depth with respect to price
+3. LOB_Slope - Combined bid/ask slope
+4. Slope_Imbalance - Bid slope minus ask slope (asymmetry)
+5. Near_Level_Slope (L1-5) - Slope at shallow levels
+6. Far_Level_Slope (L10-25) - Slope at deep levels
+7. Near_to_Far_Slope_Ratio - Concentration of slope
+
+PRIMARY SHAPE/CURVATURE FEATURES:
+8. Book_Convexity - Second derivative of depth curve
+9. Convexity_Asymmetry - Bid vs ask convexity difference
+10. Depth_Acceleration - Local curvature at each level
+
+PRIMARY DEPTH DISTRIBUTION FEATURES:
+11. Depth_at_Level_K (K=1 to 25) - Raw depth profile
+12. Cumulative_Depth_K - Running total depth
+13. Depth_Imbalance_K - Bid/ask imbalance at each level
+14. Cumulative_Depth_Imbalance_K - Running imbalance
+15. Depth_Concentration_Ratio - % of depth in first N levels
+16. Depth_Entropy - Uniformity of depth distribution
+17. EW_Depth_Imbalance - Exponentially weighted imbalance
+
+DERIVED SHAPE FEATURES:
+18. Quote_Slope - Spread relative to depth
+19. VWAP_Distance_Imbalance - Center of mass asymmetry
+20. Depth_Imbalance_Slope - How imbalance changes with depth
+21. Book_Pressure - Gravity-weighted depth imbalance
+22. Depth_Within_X% - Near-money liquidity concentration
+
+
+================================================================================
+REFERENCES
+================================================================================
+
+1. Duong, H. N., & Kalev, P. S. Order Book Slope and Price Volatility.
+   Conference paper, Australian Stock Exchange.
+
+2. Cenesizoglu, T., Dionne, G., & Zhou, X. (2016). Asymmetric Effects of the
+   Limit Order Book on Price Dynamics. Journal of Empirical Finance.
+
+3. Qiao, K. (2012). Market Liquidity and Convexity of Order-Book: Evidence
+   From China. arXiv.
+
+4. Næs, R., & Skjeltorp, J. A. (2006). Order Book Characteristics and the
+   Volume-Volatility Relation. Working paper.
+
+5. Hasbrouck, J., & Seppi, D. J. (2001). Common Factors in Prices, Order Flows
+   and Liquidity. Journal of Financial Economics.
+
+6. Cao, C., Hansch, O., & Wang, X. (2004). The Informational Content of an
+   Open Limit Order Book. Review of Financial Studies.
+
+7. Ghysels, E., & Nguyen, G. (2019). Price Discovery of a Speculative Asset.
+   Working paper.
+
+8. Forecasting Quoted Depth With the Limit Order Book. (2021).
+   Frontiers in Artificial Intelligence.
+
+9. The Order Book as a Queueing System. HAL Science, arXiv:1311.5661.
+
+================================================================================
+END OF RESEARCH
+================================================================================
+
+
+
+================================================================================
+RESEARCH MEMORY LOG: ORDERBOOK SLOPE / SHAPE ANALYSIS
+================================================================================
+Theme: Orderbook microstructure - orderbook slope/shape to analyze liquidity
+       distribution across levels
+Target: Features with high linear correlation with 1s, 5s, 10s, 30s, 60s,
+        300s, 600s midpoint price returns
+Available Data: Orderbook L1-L25 prices/quantities, Trade data (OHLCV, VWAP,
+                count), Buy/Sell trade splits
+
+================================================================================
+RESEARCH LOG
+================================================================================
+
+[Entry 1] - Research Scope Review
+After user feedback, narrowed research to ONLY features that directly measure:
+- Orderbook SLOPE (first derivative of depth w.r.t. price)
+- Orderbook SHAPE (curvature, convexity)
+- LIQUIDITY DISTRIBUTION across levels
+
+EXCLUDED from scope (not directly slope/shape):
+- Order Flow Imbalance (OFI) - measures flow changes, not static shape
+- Multi-Level OFI - same issue
+- Microprice / Weighted Mid-Price - fair value estimators
+- Kyle's Lambda - price impact coefficient
+- Spread measures (quoted, effective, realized) - about spreads, not slope
+
+================================================================================
+PAPERS ANALYZED (SLOPE/SHAPE FOCUSED)
+================================================================================
+
+1. Duong & Kalev - "Order Book Slope and Price Volatility"
+   - Core paper on slope
+   - Bid slope more informative than ask slope
+   - Negative relation with future volatility
+
+2. Cenesizoglu et al. (2016) - "Asymmetric Effects of LOB on Price Dynamics"
+   - Near vs far level slopes
+   - Bid vs ask asymmetry
+   - Ignoring asymmetry costs ~25 bps daily
+
+3. Qiao (2012) - "Market Liquidity and Convexity of Order-Book"
+   - Book shape: convex vs concave
+   - Second derivative (curvature) features
+
+4. Boston College working paper - "Understanding Limit Order Book Depth"
+   - Depth distribution across levels
+   - Depth decay patterns
+
+5. Hasbrouck & Seppi (2001) - "Common Factors in Prices, Order Flows, Liquidity"
+   - Quote slope measures
+   - Depth per price distance
+
+6. Frontiers AI (2021) - "Forecasting Quoted Depth With the LOB"
+   - Deep layers contain information
+   - Depth entropy and distribution
+
+7. HAL Science - "The Order Book as a Queueing System"
+   - Theoretical depth shape
+   - Equilibrium shape deviation
+
+8. Cao, Hansch, Wang (2004) - "Informational Content of Open LOB"
+   - Volume-weighted price distances
+   - Multi-level depth aggregation
+
+================================================================================
+RESEARCH COMPLETED (REVISED)
+================================================================================
+Final output: .tmp/FEATURE_RESEARCH/orderbook_slope.txt
+Papers summarized: 8 (focused on slope/shape only)
+Features extracted: 22 key features
+
+KEY FEATURE CATEGORIES:
+1. PRIMARY SLOPE: Bid/Ask/Combined slopes, Slope Imbalance, Near/Far slopes
+2. SHAPE/CURVATURE: Book Convexity, Convexity Asymmetry, Depth Acceleration
+3. DEPTH DISTRIBUTION: Depth at each level, Cumulative depth, Depth imbalance
+4. DERIVED SHAPE: Quote Slope, VWAP Distance, Depth Entropy, Book Pressure

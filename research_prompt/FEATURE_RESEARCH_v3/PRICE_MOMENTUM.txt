@@ -1,0 +1,2221 @@
+================================================================================
+PRICE MOMENTUM SIGNALS IN HFT - FEATURE RESEARCH
+================================================================================
+
+THEME: Price Momentum Signals in High-Frequency Trading (HFT)
+
+Research Focus: Identifying quantitative features/signals from academic literature
+that capture price momentum at short time horizons (1s to 600s) and have high
+linear correlation with midpoint price returns.
+
+================================================================================
+PAPER #1
+================================================================================
+TITLE: Time Series Momentum
+AUTHORS: Tobias J. Moskowitz, Yao Hua Ooi, Lasse Heje Pedersen
+YEAR: 2012
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2089463
+ACCESS: Full text
+
+DESCRIPTION:
+This seminal paper documents significant "time series momentum" across 58 liquid
+futures instruments including equity indices, currencies, commodities, and bonds.
+They find persistence in returns for 1 to 12 months that partially reverses over
+longer horizons, consistent with sentiment theories of initial under-reaction and
+delayed over-reaction.
+
+RELEVANCE TO THEME:
+This paper directly establishes the theoretical and empirical foundation for price
+momentum signals. It demonstrates that past returns predict future returns in the
+same direction - the core concept of momentum trading in HFT.
+
+RELEVANCE TO TASK:
+The paper provides the fundamental framework for constructing momentum signals
+that predict price returns at various horizons.
+
+CORE CONCEPT:
+Time series momentum exists when an asset's own past returns predict its future
+returns. The strategy goes long assets with positive past returns and short those
+with negative past returns.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: return_momentum_signal
+  DESCRIPTION: Sign of past return over lookback window used as directional signal
+  THEME_CONNECTION: Direct implementation of time series momentum - positive past
+    returns predict positive future returns
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    lookback_return = (midprice[t] - midprice[t-window]) / midprice[t-window]
+    momentum_signal = sign(lookback_return)
+    # window parameter: 1, 5, 10, 30, 60, 300, 600 seconds
+  EXPECTED_SIGN: Positive - past positive returns predict future positive returns
+
+FEATURE 2:
+  NAME: scaled_return_momentum
+  DESCRIPTION: Return momentum scaled by realized volatility for risk adjustment
+  THEME_CONNECTION: Volatility-adjusted momentum signal as described in paper for
+    consistent signal strength across different volatility regimes
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    lookback_return = (midprice[t] - midprice[t-window]) / midprice[t-window]
+    realized_vol = std(returns[t-vol_window:t])
+    scaled_momentum = lookback_return / realized_vol
+    # window=10, vol_window=60 (configurable)
+  EXPECTED_SIGN: Positive - risk-adjusted momentum predicts direction
+
+FEATURE 3:
+  NAME: cumulative_return_momentum
+  DESCRIPTION: Sum of signed returns over lookback period
+  THEME_CONNECTION: Captures the persistence of directional moves, a key finding
+    of the time series momentum literature
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]  # 1-second returns
+
+    cum_momentum = sum(returns[t-window:t])
+    # window parameter: 5, 10, 30, 60 seconds
+  EXPECTED_SIGN: Positive - cumulative directional move predicts continuation
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #2
+================================================================================
+TITLE: Market Intraday Momentum
+AUTHORS: Lei Gao, Yufeng Han, Sophia Zhengzi Li, Guofu Zhou
+YEAR: 2018
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2440866
+ACCESS: Full text
+
+DESCRIPTION:
+This paper extensively studies market intraday momentum - time-series momentum at
+the market level at intraday frequency. Using data going back to the 1970s across
+all major asset classes, they find that the first half-hour return significantly
+predicts the last half-hour return.
+
+RELEVANCE TO THEME:
+Directly establishes intraday momentum patterns at the market microstructure level,
+showing that momentum effects exist and are exploitable at very short time horizons.
+
+RELEVANCE TO TASK:
+Provides evidence that short-horizon returns are predictable using prior intraday
+returns, with specific time-of-day patterns that can inform feature construction.
+
+CORE CONCEPT:
+Intraday momentum exists where early-period returns predict late-period returns
+within the same trading day. Two explanations: (1) infrequent portfolio rebalancing
+by institutional investors, and (2) late informed trading.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: early_session_return
+  DESCRIPTION: Return from session open to current time as momentum predictor
+  THEME_CONNECTION: Early session returns predict later returns per intraday
+    momentum findings - direct application of the paper's core finding
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    # Requires session open price (can use first price in window)
+    session_open_price = first(midprice) in current session
+    early_return = (midprice[t] - session_open_price) / session_open_price
+    # Can approximate with: first 30-60 seconds of lookback window
+  EXPECTED_SIGN: Positive - early positive returns predict later positive returns
+
+FEATURE 2:
+  NAME: return_persistence_ratio
+  DESCRIPTION: Ratio of returns moving in same direction over lookback window
+  THEME_CONNECTION: Measures the persistence of directional moves, capturing
+    the momentum continuation pattern documented in intraday markets
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    positive_count = sum(returns[t-window:t] > 0)
+    negative_count = sum(returns[t-window:t] < 0)
+    persistence_ratio = (positive_count - negative_count) / window
+    # window: 10, 30, 60 seconds
+  EXPECTED_SIGN: Positive - high persistence ratio predicts continuation
+
+FEATURE 3:
+  NAME: intraday_momentum_strength
+  DESCRIPTION: Product of return sign consistency and magnitude
+  THEME_CONNECTION: Combines direction persistence with momentum magnitude,
+    capturing the strength of intraday momentum signal
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    sign_consistency = abs(sum(sign(returns[t-window:t]))) / window
+    total_return = (midprice[t] - midprice[t-window]) / midprice[t-window]
+    momentum_strength = sign_consistency * total_return
+  EXPECTED_SIGN: Positive - strong consistent moves predict continuation
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #3
+================================================================================
+TITLE: How and When are High-Frequency Stock Returns Predictable?
+AUTHORS: Yacine Ait-Sahalia, Jianqing Fan, Lirong Xue, Xiaonan Zhu
+YEAR: 2022
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4095405
+ACCESS: Full text
+
+DESCRIPTION:
+This paper demonstrates that contrary to low-frequency returns where predictability
+is rare, predictability in high-frequency returns is large, systematic, and
+pervasive over short horizons. They find transaction imbalance and past short-horizon
+average return are the top predictors of price direction.
+
+RELEVANCE TO THEME:
+Directly addresses high-frequency return predictability and identifies momentum-based
+features (past returns, transaction imbalance) as top predictors - core to HFT
+momentum signals.
+
+RELEVANCE TO TASK:
+Provides empirical evidence for specific feature constructions that predict
+high-frequency returns, with quantified predictive power.
+
+CORE CONCEPT:
+High-frequency returns are systematically predictable using transaction imbalance
+and past short-horizon returns. Both capture forms of trade momentum - if many
+buy trades occur in a short window, this trend likely persists and pushes price up.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: transaction_imbalance
+  DESCRIPTION: Net buy minus sell volume normalized by total volume
+  THEME_CONNECTION: Transaction imbalance captures trade momentum - the paper
+    identifies this as a top predictor of high-frequency price direction
+  FORMULA:
+    transaction_imbalance = (buy_volume - sell_volume) / (buy_volume + sell_volume + epsilon)
+    # Use rolling window: 1, 5, 10, 30 seconds
+    # Can also use trade counts: (buy_count - sell_count) / (buy_count + sell_count)
+  EXPECTED_SIGN: Positive - net buying pressure predicts price increase
+
+FEATURE 2:
+  NAME: short_horizon_return
+  DESCRIPTION: Average return over very short lookback as momentum predictor
+  THEME_CONNECTION: Identified as top predictor in paper - short-term return
+    continuation is the essence of high-frequency momentum
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    short_horizon_return = mean(returns[t-window:t])
+    # window: 1, 5, 10 seconds
+  EXPECTED_SIGN: Positive - positive past returns predict positive future returns
+
+FEATURE 3:
+  NAME: trade_count_momentum
+  DESCRIPTION: Change in trade activity as momentum signal
+  THEME_CONNECTION: Rising trade activity often accompanies momentum, as buying
+    or selling pressure builds up in directional moves
+  FORMULA:
+    current_trades = trade_count[t]
+    past_avg_trades = mean(trade_count[t-window:t])
+    trade_momentum = (current_trades - past_avg_trades) / (past_avg_trades + epsilon)
+    # window: 10, 30, 60 seconds
+  EXPECTED_SIGN: Positive with signed return - increasing activity in direction predicts continuation
+
+FEATURE 4:
+  NAME: signed_trade_intensity
+  DESCRIPTION: Trade intensity weighted by trade direction
+  THEME_CONNECTION: Combines transaction imbalance with intensity - captures
+    momentum of informed trading activity
+  FORMULA:
+    buy_intensity = buy_count / window
+    sell_intensity = sell_count / window
+    signed_intensity = (buy_intensity - sell_intensity) * (buy_volume - sell_volume)
+    # window: 5, 10, 30 seconds
+  EXPECTED_SIGN: Positive - high buy intensity with high buy volume predicts up
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #4
+================================================================================
+TITLE: Intraday Patterns in the Cross-Section of Stock Returns
+AUTHORS: Steven L. Heston, Robert A. Korajczyk, Ronnie Sadka
+YEAR: 2010
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=1107590
+ACCESS: Full text
+
+DESCRIPTION:
+The authors find a striking pattern of return continuation at half-hour intervals
+that are exact multiples of a trading day, lasting at least 40 trading days. They
+show that short-term return reversal is driven by temporary liquidity imbalances
+lasting less than an hour and bid-ask bounce.
+
+RELEVANCE TO THEME:
+Directly documents intraday momentum patterns and distinguishes between momentum
+(continuation) and reversal effects at different time scales - critical for
+constructing appropriate momentum signals.
+
+RELEVANCE TO TASK:
+Shows that momentum and reversal effects coexist at different frequencies,
+informing optimal lookback windows for momentum features.
+
+CORE CONCEPT:
+Return continuation exists at specific intraday intervals. Short-term reversal
+(sub-hour) is driven by liquidity effects, while true momentum continuation
+appears at longer intervals. This suggests momentum signals should avoid very
+short reversal-prone periods.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: reversal_adjusted_momentum
+  DESCRIPTION: Momentum signal that excludes very short-term reversal period
+  THEME_CONNECTION: Paper shows very short returns reverse while slightly longer
+    returns show momentum - adjust signal to avoid reversal contamination
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    # Skip first few seconds to avoid bid-ask bounce reversal
+    skip_period = 5  # seconds
+    momentum_return = (midprice[t] - midprice[t-window]) / midprice[t-window]
+    reversal_return = (midprice[t] - midprice[t-skip_period]) / midprice[t-skip_period]
+    adjusted_momentum = momentum_return - 0.5 * reversal_return
+    # window: 30, 60 seconds; skip_period: 3-5 seconds
+  EXPECTED_SIGN: Positive - cleaned momentum signal predicts continuation
+
+FEATURE 2:
+  NAME: liquidity_filtered_return
+  DESCRIPTION: Return filtered for liquidity-driven reversal effects
+  THEME_CONNECTION: Paper attributes short-term reversal to liquidity imbalances,
+    so filtering for spread can isolate true momentum signal
+  FORMULA:
+    # Compute midprice and spread
+    midprice = (bid_price_1 + ask_price_1) / 2
+    spread = ask_price_1 - bid_price_1
+
+    raw_return = (midprice[t] - midprice[t-window]) / midprice[t-window]
+    spread_change = (spread[t] - spread[t-window]) / spread[t-window]
+    # High spread change indicates liquidity event -> reduce signal
+    liquidity_factor = 1 / (1 + abs(spread_change))
+    filtered_return = raw_return * liquidity_factor
+  EXPECTED_SIGN: Positive - liquidity-adjusted momentum predicts direction
+
+FEATURE 3:
+  NAME: continuation_vs_reversal_ratio
+  DESCRIPTION: Ratio measuring dominance of continuation over reversal patterns
+  THEME_CONNECTION: Distinguishes momentum regime from reversal regime based on
+    paper's finding that both patterns exist at different time scales
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Continuation: return[t] same sign as return[t-1]
+    # Reversal: return[t] opposite sign to return[t-1]
+    continuations = sum(sign(returns[i]) == sign(returns[i-1]) for i in window)
+    reversals = window - 1 - continuations
+    ratio = (continuations - reversals) / (window - 1)
+    # window: 10, 30, 60 seconds
+  EXPECTED_SIGN: Positive - high continuation ratio indicates momentum regime
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #5
+================================================================================
+TITLE: Deep Order Flow Imbalance: Extracting Alpha at Multiple Horizons from the Limit Order Book
+AUTHORS: Petter N. Kolm, Jeremy Turiel, Nicholas Westray
+YEAR: 2021/2023
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=3900141
+ACCESS: Full text
+
+DESCRIPTION:
+This paper employs deep learning to forecast high-frequency returns using order book
+information. Models trained on order flow significantly outperform models trained
+directly on order books. They achieve state-of-the-art predictive accuracy using
+stationary inputs derived from order flow.
+
+RELEVANCE TO THEME:
+Order flow imbalance is a core momentum signal - it captures the pressure of buy
+versus sell orders that drives price momentum. This paper shows how multi-level
+order flow predicts returns at multiple horizons.
+
+RELEVANCE TO TASK:
+Provides specific formulations of order flow imbalance features that achieve
+high predictive accuracy for returns at 1s to 600s horizons.
+
+CORE CONCEPT:
+Order flow imbalance (OFI) at multiple levels of the order book provides
+predictive signal for future returns. The integrated multi-level OFI better
+explains price impact and predicts returns than single-level measures.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: order_flow_imbalance_L1
+  DESCRIPTION: Order flow imbalance at best bid/ask level
+  THEME_CONNECTION: Core momentum signal - net buying pressure at top of book
+    drives price momentum as documented in the paper
+  FORMULA:
+    # Change in bid quantity when bid price doesn't decrease
+    delta_bid_qty = bid_qty_1[t] - bid_qty_1[t-1] if bid_price_1[t] >= bid_price_1[t-1] else -bid_qty_1[t-1]
+    # Change in ask quantity when ask price doesn't increase
+    delta_ask_qty = ask_qty_1[t] - ask_qty_1[t-1] if ask_price_1[t] <= ask_price_1[t-1] else -ask_qty_1[t-1]
+    ofi_L1 = delta_bid_qty - delta_ask_qty
+    # Cumulative over window: sum(ofi_L1[t-window:t])
+  EXPECTED_SIGN: Positive - more bid additions / ask deletions predict price up
+
+FEATURE 2:
+  NAME: integrated_order_flow_imbalance
+  DESCRIPTION: Order flow imbalance aggregated across multiple book levels
+  THEME_CONNECTION: Paper shows deeper book levels add predictive information
+    for momentum - multi-level OFI captures full buying/selling pressure
+  FORMULA:
+    ofi_levels = []
+    for level in [1, 2, 3, 4, 5]:
+      delta_bid = bid_qty_{level}[t] - bid_qty_{level}[t-1]
+      delta_ask = ask_qty_{level}[t] - ask_qty_{level}[t-1]
+      ofi_levels.append(delta_bid - delta_ask)
+    # Weight by level (closer levels more important)
+    weights = [1, 0.5, 0.25, 0.125, 0.0625]
+    integrated_ofi = sum(w * ofi for w, ofi in zip(weights, ofi_levels))
+  EXPECTED_SIGN: Positive - integrated buying pressure predicts price increase
+
+FEATURE 3:
+  NAME: ofi_momentum
+  DESCRIPTION: Change in order flow imbalance over time (acceleration)
+  THEME_CONNECTION: Not just the level but the trend in order flow imbalance
+    captures momentum building or fading
+  FORMULA:
+    # First compute OFI at each timestamp
+    # For each time t, compute order_flow_imbalance_L1:
+    delta_bid_qty = bid_qty_1[t] - bid_qty_1[t-1] if bid_price_1[t] >= bid_price_1[t-1] else -bid_qty_1[t-1]
+    delta_ask_qty = ask_qty_1[t] - ask_qty_1[t-1] if ask_price_1[t] <= ask_price_1[t-1] else -ask_qty_1[t-1]
+    ofi_L1 = delta_bid_qty - delta_ask_qty
+
+    # Current cumulative OFI
+    ofi_t = sum(ofi_L1[t-window:t])
+    # Past average OFI (rolling mean of cumulative OFI)
+    ofi_past = mean([sum(ofi_L1[t-window-i:t-i]) for i in range(1, window+1)])
+    ofi_momentum = ofi_t - ofi_past
+    # window: 5, 10, 30 seconds
+  EXPECTED_SIGN: Positive - increasing buy pressure momentum predicts up
+
+FEATURE 4:
+  NAME: volume_weighted_ofi
+  DESCRIPTION: Order flow imbalance weighted by trading volume
+  THEME_CONNECTION: Volume validates price momentum - OFI confirmed by actual
+    trades is a stronger momentum signal
+  FORMULA:
+    # Compute order flow imbalance at best bid/ask level
+    delta_bid_qty = bid_qty_1[t] - bid_qty_1[t-1] if bid_price_1[t] >= bid_price_1[t-1] else -bid_qty_1[t-1]
+    delta_ask_qty = ask_qty_1[t] - ask_qty_1[t-1] if ask_price_1[t] <= ask_price_1[t-1] else -ask_qty_1[t-1]
+    ofi = delta_bid_qty - delta_ask_qty
+
+    trade_vol = volume[t]
+    avg_vol = mean(volume[t-window:t])
+    vol_ratio = trade_vol / (avg_vol + epsilon)
+    vw_ofi = ofi * vol_ratio
+    # window: 30, 60 seconds
+  EXPECTED_SIGN: Positive - high volume confirms OFI momentum signal
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #6
+================================================================================
+TITLE: Cross-Impact of Order Flow Imbalance in Equity Markets
+AUTHORS: Rama Cont, Mihai Cucuringu, Chao Zhang
+YEAR: 2021/2023
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=3993561
+ACCESS: Full text
+
+DESCRIPTION:
+This paper investigates the impact of order flow imbalance on price movements in
+equity markets. It systematically examines order flow imbalance effects on
+contemporaneous returns and cross-impact effects, and shows that lagged OFIs
+improve forecasting of future returns.
+
+RELEVANCE TO THEME:
+Order flow imbalance is a direct measure of momentum pressure in the order book.
+The paper shows that lagged OFIs predict future returns - a core momentum signal
+for HFT strategies.
+
+RELEVANCE TO TASK:
+Provides evidence that multi-level OFI aggregation improves return prediction,
+with specific formulations for combining OFIs across price levels.
+
+CORE CONCEPT:
+Once information from multiple levels is integrated into OFI, cross-asset models
+do not add contemporaneous explanatory power. However, lagged cross-asset OFIs
+improve forecasting at short-term horizons.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: multi_level_ofi
+  DESCRIPTION: Order flow imbalance aggregated across top N price levels
+  THEME_CONNECTION: Paper shows aggregating OFI across levels improves momentum
+    signal - deeper book levels contain additional predictive information
+  FORMULA:
+    ofi_total = 0
+    for level in range(1, N+1):  # N = 5 or 10
+      delta_bid = bid_qty_{level}[t] - bid_qty_{level}[t-1]
+      delta_ask = ask_qty_{level}[t] - ask_qty_{level}[t-1]
+      ofi_total += (delta_bid - delta_ask)
+    # Normalize by total book size
+    total_qty = sum(bid_qty_{level} + ask_qty_{level} for level in 1..N)
+    normalized_ofi = ofi_total / (total_qty + epsilon)
+  EXPECTED_SIGN: Positive - positive OFI predicts price increase
+
+FEATURE 2:
+  NAME: lagged_ofi_momentum
+  DESCRIPTION: Cumulative lagged order flow imbalance as momentum predictor
+  THEME_CONNECTION: Paper finds lagged OFIs predict future returns - captures
+    momentum buildup over recent history
+  FORMULA:
+    # First compute OFI at each timestamp using L1 order flow imbalance
+    # For each time t-i, compute:
+    #   delta_bid = bid_qty_1[t-i] - bid_qty_1[t-i-1] if bid_price_1[t-i] >= bid_price_1[t-i-1] else -bid_qty_1[t-i-1]
+    #   delta_ask = ask_qty_1[t-i] - ask_qty_1[t-i-1] if ask_price_1[t-i] <= ask_price_1[t-i-1] else -ask_qty_1[t-i-1]
+    #   ofi[t-i] = delta_bid - delta_ask
+
+    ofi_values = [ofi[t-i] for i in range(1, window+1)]  # lagged OFIs
+    lagged_ofi_sum = sum(ofi_values)
+    # Decay weighting for recency
+    decay_weights = [exp(-i/tau) for i in range(1, window+1)]
+    weighted_lagged_ofi = sum(w*o for w,o in zip(decay_weights, ofi_values))
+    # window: 5, 10, 30 seconds; tau: 5
+  EXPECTED_SIGN: Positive - persistent positive OFI predicts continuation
+
+FEATURE 3:
+  NAME: ofi_price_sensitivity
+  DESCRIPTION: Ratio of price change to OFI measuring market responsiveness
+  THEME_CONNECTION: When price is highly responsive to OFI, momentum signals
+    are stronger and more reliable
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+    price_change = midprice[t] - midprice[t-1]
+
+    # Compute order flow imbalance at best bid/ask level
+    delta_bid_qty = bid_qty_1[t] - bid_qty_1[t-1] if bid_price_1[t] >= bid_price_1[t-1] else -bid_qty_1[t-1]
+    delta_ask_qty = ask_qty_1[t] - ask_qty_1[t-1] if ask_price_1[t] <= ask_price_1[t-1] else -ask_qty_1[t-1]
+    ofi = delta_bid_qty - delta_ask_qty
+
+    # Rolling estimate of price/OFI sensitivity
+    sensitivity = mean(price_change[t-window:t] / (ofi[t-window:t] + epsilon))
+    current_signal = ofi[t] * sensitivity
+  EXPECTED_SIGN: Positive - high sensitivity indicates responsive market
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #7
+================================================================================
+TITLE: Order Imbalance and Individual Stock Returns: Theory and Evidence
+AUTHORS: Tarun Chordia, Avanidhar Subrahmanyam
+YEAR: 2004
+URL/DOI: https://www.sciencedirect.com/science/article/abs/pii/S0304405X03001752
+ACCESS: Full text (Journal of Financial Economics)
+
+DESCRIPTION:
+This paper studies the relation between order imbalances and daily returns.
+Price pressures caused by autocorrelated imbalances create a positive relation
+between lagged imbalances and returns, which reverses sign after controlling
+for current imbalance.
+
+RELEVANCE TO THEME:
+Establishes the theoretical framework for why order imbalance predicts returns -
+market makers accommodate autocorrelated imbalances, creating momentum in prices.
+
+RELEVANCE TO TASK:
+Provides evidence that imbalance-based trading strategies yield statistically
+significant returns, and shows the specific relationship between lagged and
+current imbalance.
+
+CORE CONCEPT:
+Large traders split orders optimally, creating autocorrelated order imbalances.
+Market makers accommodating these imbalances cause price pressures that lead to
+predictable return patterns.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: trade_imbalance_autocorr
+  DESCRIPTION: Autocorrelation of trade imbalance as momentum persistence measure
+  THEME_CONNECTION: Paper shows autocorrelated imbalances drive momentum -
+    high autocorrelation indicates sustained directional pressure
+  FORMULA:
+    imbalance = buy_volume - sell_volume
+    # Calculate autocorrelation over window
+    imbalance_series = [imbalance[t-i] for i in range(window)]
+    imbalance_lagged = [imbalance[t-i-1] for i in range(window)]
+    autocorr = correlation(imbalance_series, imbalance_lagged)
+    # Signal: current imbalance weighted by autocorrelation
+    signal = imbalance[t] * autocorr
+    # window: 30, 60, 300 seconds
+  EXPECTED_SIGN: Positive - high autocorr with positive imbalance predicts up
+
+FEATURE 2:
+  NAME: lagged_imbalance_signal
+  DESCRIPTION: Lagged order imbalance as return predictor
+  THEME_CONNECTION: Paper's key finding - lagged imbalances positively predict
+    returns due to order splitting by large traders
+  FORMULA:
+    current_imbalance = (buy_volume[t] - sell_volume[t]) / (volume[t] + epsilon)
+    lagged_imbalance = (buy_volume[t-lag] - sell_volume[t-lag]) / (volume[t-lag] + epsilon)
+    # Combined signal
+    momentum_signal = 0.5 * lagged_imbalance + 0.5 * current_imbalance
+    # lag: 1, 5, 10 seconds
+  EXPECTED_SIGN: Positive - lagged buying predicts continued price increase
+
+FEATURE 3:
+  NAME: imbalance_persistence
+  DESCRIPTION: Measure of how long imbalance maintains its sign
+  THEME_CONNECTION: Order splitting creates persistent imbalances - longer
+    persistence indicates stronger momentum
+  FORMULA:
+    imbalance_signs = [sign(buy_volume[t-i] - sell_volume[t-i]) for i in range(window)]
+    current_sign = imbalance_signs[0]
+    # Count consecutive same-sign imbalances
+    persistence = 0
+    for s in imbalance_signs:
+      if s == current_sign:
+        persistence += 1
+      else:
+        break
+    normalized_persistence = persistence / window
+    # window: 10, 30, 60 seconds
+  EXPECTED_SIGN: Positive - high persistence with positive imbalance predicts up
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #8
+================================================================================
+TITLE: Design and Analysis of Momentum Trading Strategies
+AUTHORS: Multiple (arXiv working paper)
+YEAR: 2021
+URL/DOI: https://arxiv.org/abs/2101.01006
+ACCESS: Full text
+
+DESCRIPTION:
+This paper analyzes both linear and nonlinear momentum trading strategies using
+EMA-type signals. It formalizes momentum measurement by smoothing recent returns
+to obtain a signal and studies optimal position sizing.
+
+RELEVANCE TO THEME:
+Directly addresses momentum signal construction for trading - provides formal
+analysis of EMA-based momentum signals and their expected performance.
+
+RELEVANCE TO TASK:
+Offers specific formulations for momentum signals using exponential moving
+averages, with analysis of optimal parameters.
+
+CORE CONCEPT:
+Momentum is measured by smoothing recent returns using EMA or other filters.
+The basic premise: if recent returns have been positive, future ones are more
+likely to be positive. Signal strength depends on smoothing parameter choice.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: ema_momentum_signal
+  DESCRIPTION: Exponential moving average of returns as momentum signal
+  THEME_CONNECTION: Core momentum signal construction from the paper - EMA
+    smoothing reduces noise while capturing trend direction
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    alpha = 2 / (window + 1)  # EMA decay parameter
+    ema_return = 0
+    for i in range(window):
+      ema_return = alpha * returns[t-i] + (1-alpha) * ema_return
+    momentum_signal = ema_return
+    # window: 5, 10, 30, 60 seconds
+  EXPECTED_SIGN: Positive - positive EMA return predicts positive future return
+
+FEATURE 2:
+  NAME: dual_ema_crossover
+  DESCRIPTION: Difference between fast and slow EMA as momentum signal
+  THEME_CONNECTION: Classic momentum signal - fast EMA above slow EMA indicates
+    positive momentum, captures acceleration in price trend
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    # EMA calculation: ema[t] = alpha * price[t] + (1-alpha) * ema[t-1]
+    alpha_fast = 2 / (fast_window + 1)
+    alpha_slow = 2 / (slow_window + 1)
+
+    # Compute fast EMA
+    ema_fast = midprice[0]  # initialize with first price
+    for i in range(1, t+1):
+      ema_fast = alpha_fast * midprice[i] + (1-alpha_fast) * ema_fast
+
+    # Compute slow EMA
+    ema_slow = midprice[0]  # initialize with first price
+    for i in range(1, t+1):
+      ema_slow = alpha_slow * midprice[i] + (1-alpha_slow) * ema_slow
+
+    crossover_signal = (ema_fast - ema_slow) / ema_slow
+    # fast_window: 5, slow_window: 20; or 10/60
+  EXPECTED_SIGN: Positive - fast above slow indicates upward momentum
+
+FEATURE 3:
+  NAME: momentum_acceleration
+  DESCRIPTION: Rate of change of momentum signal (second derivative)
+  THEME_CONNECTION: Captures whether momentum is building or fading -
+    accelerating momentum is stronger predictive signal
+  FORMULA:
+    # First compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Compute EMA momentum signal at each timestamp
+    # ema_momentum_signal: EMA of returns with alpha = 2/(window+1)
+    alpha = 2 / (window + 1)  # window: 5, 10, 30, 60 seconds
+
+    def compute_ema_momentum(t, window):
+      ema_return = 0
+      for i in range(window):
+        ema_return = alpha * returns[t-i] + (1-alpha) * ema_return
+      return ema_return
+
+    momentum_t = compute_ema_momentum(t, window)
+    momentum_t1 = compute_ema_momentum(t-1, window)
+    momentum_t2 = compute_ema_momentum(t-2, window)
+    acceleration = momentum_t - 2*momentum_t1 + momentum_t2
+    # Or simpler: acceleration = momentum_t - momentum_t1
+  EXPECTED_SIGN: Positive - accelerating positive momentum predicts continuation
+
+FEATURE 4:
+  NAME: trend_strength_indicator
+  DESCRIPTION: Ratio of directional move to total path length
+  THEME_CONNECTION: Strong trends (high ratio) indicate momentum; choppy
+    markets (low ratio) indicate noise
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    net_move = abs(midprice[t] - midprice[t-window])
+    total_path = sum(abs(diff(midprice[t-window:t])))
+    trend_strength = net_move / (total_path + epsilon)
+    signed_trend = trend_strength * sign(midprice[t] - midprice[t-window])
+    # window: 10, 30, 60 seconds
+  EXPECTED_SIGN: Positive - strong positive trend predicts continuation
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #9
+================================================================================
+TITLE: Momentum and Autocorrelation in Stock Returns
+AUTHORS: Jonathan Lewellen
+YEAR: 2002
+URL/DOI: https://academic.oup.com/rfs/article-abstract/15/2/533/1588891
+ACCESS: Full text (Review of Financial Studies)
+
+DESCRIPTION:
+This paper studies momentum focusing on the role of autocorrelation in returns.
+It finds that momentum profits can be attributed to positive autocorrelations
+rather than underreaction. Stocks covary "too strongly" with each other.
+
+RELEVANCE TO THEME:
+Establishes that return autocorrelation is the mechanism behind momentum profits.
+Understanding this helps construct better momentum signals by measuring
+autocorrelation directly.
+
+RELEVANCE TO TASK:
+Shows that momentum is driven by autocorrelation, suggesting features that
+directly measure autocorrelation may capture momentum more efficiently.
+
+CORE CONCEPT:
+Momentum profits arise from positive return autocorrelation. Excess covariance
+(stocks moving together too strongly) explains momentum better than simple
+underreaction to news.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: return_autocorrelation
+  DESCRIPTION: First-order autocorrelation of returns over lookback window
+  THEME_CONNECTION: Paper shows autocorrelation drives momentum - direct
+    measurement of the mechanism behind momentum profits
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    returns_t = returns[t-window:t]
+    returns_lag = returns[t-window-1:t-1]
+    autocorr = correlation(returns_t, returns_lag)
+    # Signal: current return * autocorrelation
+    signal = returns[t] * autocorr
+    # window: 30, 60, 300 seconds
+  EXPECTED_SIGN: Positive - positive autocorr with positive return predicts up
+
+FEATURE 2:
+  NAME: partial_autocorrelation
+  DESCRIPTION: Partial autocorrelation at lag 1 controlling for intermediate lags
+  THEME_CONNECTION: Cleaner measure of direct momentum effect, removes
+    indirect correlation through intermediate returns
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Partial autocorrelation at lag 1
+    # Simplified: regress returns[t] on returns[t-1], returns[t-2]
+    # Use residual correlation from returns[t-1]
+    pacf_1 = partial_autocorr(returns[t-window:t], lag=1)
+    signal = returns[t] * pacf_1
+    # window: 30, 60 seconds
+  EXPECTED_SIGN: Positive - positive PACF indicates true momentum
+
+FEATURE 3:
+  NAME: rolling_momentum_coefficient
+  DESCRIPTION: Rolling regression coefficient of returns on lagged returns
+  THEME_CONNECTION: Dynamic measure of momentum strength - coefficient
+    captures time-varying predictability from autocorrelation
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Rolling regression: returns[t] = alpha + beta * returns[t-1]
+    X = returns[t-window-1:t-1]
+    Y = returns[t-window:t]
+    beta = covariance(X, Y) / variance(X)
+    signal = beta * returns[t]
+    # window: 30, 60, 300 seconds
+  EXPECTED_SIGN: Positive - high beta with positive current return predicts up
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #10
+================================================================================
+TITLE: Short-term Momentum (Almost) Everywhere
+AUTHORS: Dashan Huang, Jiangyuan Li, Liyao Wang
+YEAR: 2021
+URL/DOI: https://www.sciencedirect.com/science/article/pii/S1042443119300976
+ACCESS: Full text (Journal of International Financial Markets)
+
+DESCRIPTION:
+This paper demonstrates a striking short-term momentum pattern where the most
+recent month's return positively predicts future performance. The effect is
+not explained by standard momentum and is strongest among high idiosyncratic
+volatility assets and in high dispersion periods.
+
+RELEVANCE TO THEME:
+Establishes short-term momentum as distinct from medium-term momentum. Shows
+that recent returns predict near-future returns, directly applicable to HFT.
+
+RELEVANCE TO TASK:
+Provides evidence for very short-term momentum effects and identifies conditions
+(high volatility, high dispersion) where momentum is strongest.
+
+CORE CONCEPT:
+Short-term momentum exists where very recent returns predict near-future returns.
+This effect is stronger for high idiosyncratic volatility assets, suggesting
+volatility-adjusted signals may be more effective.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: recent_return_momentum
+  DESCRIPTION: Very recent return as primary momentum signal
+  THEME_CONNECTION: Paper's core finding - most recent return predicts future
+    returns in short-term momentum
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    recent_return = (midprice[t] - midprice[t-window]) / midprice[t-window]
+    momentum_signal = recent_return
+    # window: 1, 5, 10 seconds (very short)
+  EXPECTED_SIGN: Positive - recent positive return predicts future positive
+
+FEATURE 2:
+  NAME: volatility_conditioned_momentum
+  DESCRIPTION: Momentum signal stronger during high volatility periods
+  THEME_CONNECTION: Paper shows momentum is stronger for high volatility assets -
+    condition signal on current volatility regime
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    recent_return = returns[t]
+    realized_vol = std(returns[t-vol_window:t])
+    avg_vol = mean of realized_vol over longer history
+    vol_ratio = realized_vol / avg_vol
+    # Enhance momentum signal when volatility is high
+    conditioned_signal = recent_return * vol_ratio
+    # vol_window: 30, 60 seconds
+  EXPECTED_SIGN: Positive - momentum signal enhanced in high vol periods
+
+FEATURE 3:
+  NAME: return_dispersion_momentum
+  DESCRIPTION: Momentum signal weighted by return dispersion
+  THEME_CONNECTION: Paper finds momentum stronger in high dispersion periods -
+    dispersion indicates active trading and clearer signals
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    recent_return = returns[t]
+    # Dispersion: variation in returns within window
+    dispersion = std(returns[t-window:t])
+    avg_dispersion = mean of dispersion over longer history
+    dispersion_ratio = dispersion / avg_dispersion
+    signal = recent_return * dispersion_ratio
+    # window: 30, 60 seconds
+  EXPECTED_SIGN: Positive - high dispersion enhances momentum signal
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #11
+================================================================================
+TITLE: Intraday Stock Predictability Everywhere
+AUTHORS: Fred Liu, Lars Stentoft
+YEAR: 2023
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4496917
+ACCESS: Full text
+
+DESCRIPTION:
+This paper uses machine learning methods including Lasso, Elastic Net, Random
+Forest, Gradient Boosting, and Neural Networks to predict intraday stock returns.
+They demonstrate that high-frequency returns are predictable across equity markets.
+
+RELEVANCE TO THEME:
+Directly demonstrates predictability of high-frequency returns using multiple
+methods, with momentum-based features being key predictors.
+
+RELEVANCE TO TASK:
+Provides evidence for which feature types are most predictive in ML-based return
+prediction, informing feature selection for momentum signals.
+
+CORE CONCEPT:
+Machine learning can capture nonlinear relationships in high-frequency data that
+linear models miss. Ensemble methods and neural networks show strong predictive
+power for intraday returns.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: lagged_return_vector
+  DESCRIPTION: Vector of lagged returns at multiple horizons as features
+  THEME_CONNECTION: Multiple lagged returns capture momentum at different scales,
+    key input for ML-based momentum prediction
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    feature_vector = [returns[t-1], returns[t-2], returns[t-5],
+                      returns[t-10], returns[t-30], returns[t-60]]
+    # Can also compute mean of lagged windows
+    momentum_features = [mean(returns[t-k:t]) for k in [1,5,10,30,60]]
+  EXPECTED_SIGN: Positive - positive lagged returns predict positive future
+
+FEATURE 2:
+  NAME: return_momentum_zscore
+  DESCRIPTION: Z-score normalized momentum signal
+  THEME_CONNECTION: Normalization creates comparable signals across time and
+    assets, standard preprocessing for ML momentum prediction
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    recent_return = mean(returns[t-window:t])
+    historical_mean = mean(returns[t-long_window:t])
+    historical_std = std(returns[t-long_window:t])
+    zscore_momentum = (recent_return - historical_mean) / (historical_std + epsilon)
+    # window: 10, long_window: 300 seconds
+  EXPECTED_SIGN: Positive - high z-score indicates strong positive momentum
+
+FEATURE 3:
+  NAME: momentum_rank
+  DESCRIPTION: Rank of current momentum relative to recent history
+  THEME_CONNECTION: Rank-based signals are robust to outliers, useful for
+    identifying extreme momentum states
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    current_momentum = sum(returns[t-short:t])
+    historical_momentums = [sum(returns[t-short-i:t-i]) for i in range(1, window+1)]
+    rank = sum(current_momentum > m for m in historical_momentums) / window
+    # short: 5, window: 60 seconds
+  EXPECTED_SIGN: Positive - high rank indicates strong relative momentum
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #12
+================================================================================
+TITLE: Intraday Return Predictability in the Cryptocurrency Markets: Momentum, Reversal, or Both
+AUTHORS: Zhuzhu Wen, Elie Bouri, Yahua Xu, Yang Zhao
+YEAR: 2022
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4080253
+ACCESS: Full text
+
+DESCRIPTION:
+This paper reports evidence of intraday return predictability in cryptocurrency
+markets, consisting of both intraday momentum and reversal. The patterns depend
+on time of day and market conditions.
+
+RELEVANCE TO THEME:
+Directly addresses intraday momentum in crypto markets (similar microstructure to
+traditional HFT), showing both momentum and reversal patterns coexist.
+
+RELEVANCE TO TASK:
+Provides insights for constructing features that distinguish momentum from
+reversal regimes in high-frequency data.
+
+CORE CONCEPT:
+Cryptocurrency markets exhibit both intraday momentum and reversal patterns.
+The dominant pattern depends on market conditions, suggesting adaptive signals
+may perform better than static momentum signals.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: momentum_reversal_regime
+  DESCRIPTION: Indicator of whether market is in momentum or reversal regime
+  THEME_CONNECTION: Paper shows both patterns coexist - identifying current
+    regime improves momentum signal reliability
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Calculate recent autocorrelation
+    autocorr = correlation(returns[t-window:t], returns[t-window-1:t-1])
+    # Positive autocorr = momentum regime, negative = reversal
+    regime = sign(autocorr)
+    # Adjust momentum signal based on regime
+    momentum = mean(returns[t-short:t])
+    adjusted_signal = momentum * regime
+    # window: 60, short: 10 seconds
+  EXPECTED_SIGN: Positive - regime-adjusted momentum predicts correctly
+
+FEATURE 2:
+  NAME: overnight_momentum_spillover
+  DESCRIPTION: Overnight/session gap return as momentum predictor
+  THEME_CONNECTION: Paper finds overnight returns contain predictive info -
+    gap between sessions carries momentum
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    # Session open vs previous close
+    session_open = first(midprice) in current session
+    prev_close = last(midprice) in previous session
+    overnight_return = (session_open - prev_close) / prev_close
+    # Can approximate with: first price in lookback vs older reference
+    gap_return = (midprice[t] - midprice[t-gap]) / midprice[t-gap]
+    # where gap represents extended period
+  EXPECTED_SIGN: Positive - positive overnight gap predicts continuation
+
+FEATURE 3:
+  NAME: intraday_momentum_score
+  DESCRIPTION: Combined score from multiple momentum indicators
+  THEME_CONNECTION: Multiple momentum signals combined capture different
+    aspects of price momentum documented in crypto markets
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Component signals
+    trend = sign(midprice[t] - midprice[t-window])
+    autocorr = correlation(returns[t-window:t], returns[t-window-1:t-1])
+    imbalance = (buy_volume - sell_volume) / (volume + epsilon)
+    # Combined score
+    momentum_score = (trend + sign(autocorr) + sign(imbalance)) / 3
+    # window: 30 seconds
+  EXPECTED_SIGN: Positive - high combined score predicts positive return
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #13
+================================================================================
+TITLE: Benchmark Dataset for Mid-Price Forecasting of Limit Order Book Data with Machine Learning Methods
+AUTHORS: Adamantios Ntakaris, Martin Magris, Juho Kanniainen, Moncef Gabbouj, Alexandros Iosifidis
+YEAR: 2018
+URL/DOI: https://arxiv.org/abs/1705.03233
+ACCESS: Full text
+
+DESCRIPTION:
+This paper creates a benchmark dataset for mid-price prediction using LOB data
+and tests various ML methods. They achieve ~46% F1 score for predicting mid-price
+direction, demonstrating predictability of high-frequency price movements.
+
+RELEVANCE TO THEME:
+Provides standardized features for mid-price prediction from order book data,
+many of which capture momentum dynamics in the limit order book.
+
+RELEVANCE TO TASK:
+Offers tested feature formulations with known predictive power for high-frequency
+return prediction.
+
+CORE CONCEPT:
+Mid-price movements can be predicted using features derived from limit order book
+data. Handcrafted features combined with ML-extracted features achieve best
+results.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: price_momentum_over_spread
+  DESCRIPTION: Price change normalized by bid-ask spread
+  THEME_CONNECTION: Spread-normalized momentum accounts for market conditions,
+    standardizing momentum signal strength
+  FORMULA:
+    # Compute midprice and spread
+    midprice = (bid_price_1 + ask_price_1) / 2
+    current_spread = ask_price_1[t] - bid_price_1[t]
+
+    price_change = midprice[t] - midprice[t-window]
+    normalized_momentum = price_change / (current_spread + epsilon)
+    # window: 1, 5, 10 seconds
+  EXPECTED_SIGN: Positive - positive normalized momentum predicts continuation
+
+FEATURE 2:
+  NAME: bid_ask_pressure_momentum
+  DESCRIPTION: Change in relative bid/ask size as momentum proxy
+  THEME_CONNECTION: Growing bid pressure relative to ask indicates buying
+    momentum building in the order book
+  FORMULA:
+    bid_total = sum(bid_qty_{level}[t] for level in 1..5)
+    ask_total = sum(ask_qty_{level}[t] for level in 1..5)
+    pressure_ratio = bid_total / (bid_total + ask_total + epsilon)
+    # Change in pressure ratio = momentum
+    pressure_momentum = pressure_ratio[t] - pressure_ratio[t-window]
+    # window: 5, 10, 30 seconds
+  EXPECTED_SIGN: Positive - increasing bid pressure predicts price up
+
+FEATURE 3:
+  NAME: mid_price_derivative
+  DESCRIPTION: Rate of change of mid-price (velocity)
+  THEME_CONNECTION: First derivative of price captures immediate momentum
+    direction and speed
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    # Smoothed derivative to reduce noise
+    midprices = midprice[t-window:t]
+    derivative = (midprice[t] - midprice[t-1]) / 1  # per second
+    # Or smoothed: linear regression slope
+    times = [0, 1, ..., window-1]
+    velocity = slope(linear_regression(times, midprices))
+    # window: 5, 10 seconds
+  EXPECTED_SIGN: Positive - positive velocity predicts positive return
+
+FEATURE 4:
+  NAME: mid_price_acceleration
+  DESCRIPTION: Second derivative of mid-price (acceleration)
+  THEME_CONNECTION: Acceleration indicates momentum building or fading -
+    positive acceleration means momentum strengthening
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    # Compute mid_price_derivative (velocity) at each timestamp
+    # Using linear regression slope over window for smoothed derivative
+    def compute_velocity(t, window):
+      midprices = midprice[t-window:t]
+      times = [0, 1, ..., window-1]
+      velocity = slope(linear_regression(times, midprices))
+      return velocity
+    # Or simpler: velocity = (midprice[t] - midprice[t-1]) / 1  # per second
+
+    velocity_t = (midprice[t] - midprice[t-1])
+    velocity_t1 = (midprice[t-1] - midprice[t-2])
+    acceleration = velocity_t - velocity_t1
+  EXPECTED_SIGN: Positive - positive acceleration predicts momentum continuation
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #14
+================================================================================
+TITLE: Hidden Markov Models Applied To Intraday Momentum Trading With Side Information
+AUTHORS: Multiple
+YEAR: 2020
+URL/DOI: https://arxiv.org/abs/2006.08307
+ACCESS: Full text
+
+DESCRIPTION:
+This paper uses Hidden Markov Models to identify latent momentum states in
+securities returns. The state space formulation avoids lagging issues of
+digital filters, achieving Sharpe ratios in excess of 2.0 on e-mini S&P500.
+
+RELEVANCE TO THEME:
+Directly addresses momentum trading signal construction at intraday frequency,
+providing a sophisticated approach to regime detection.
+
+RELEVANCE TO TASK:
+Offers an alternative framework for momentum signal generation that accounts
+for regime changes.
+
+CORE CONCEPT:
+A latent momentum state generates observed returns. Identifying this state
+through filtering allows for more accurate momentum signals with reduced lag.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: momentum_state_probability
+  DESCRIPTION: Probability of being in positive momentum regime
+  THEME_CONNECTION: HMM-inspired approach - estimate probability of momentum
+    regime based on recent observations
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Simplified regime detection
+    positive_returns = sum(returns[t-window:t] > 0)
+    momentum_prob = positive_returns / window
+    # Or: smoothed probability using EMA
+    alpha = 2 / (window + 1)
+    ema_positive = EMA of (returns > 0) with alpha
+    # window: 10, 30, 60 seconds
+  EXPECTED_SIGN: Positive - high momentum probability predicts positive return
+
+FEATURE 2:
+  NAME: regime_transition_signal
+  DESCRIPTION: Signal for regime change from reversal to momentum
+  THEME_CONNECTION: Detecting transition to momentum regime early provides
+    high-value trading signal
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Short-term vs medium-term momentum comparison
+    short_mom = mean(returns[t-short:t])
+    med_mom = mean(returns[t-medium:t])
+    # Transition: short momentum exceeds medium
+    transition = short_mom - med_mom
+    # short: 5, medium: 30 seconds
+  EXPECTED_SIGN: Positive - positive transition indicates momentum building
+
+FEATURE 3:
+  NAME: filtered_momentum_signal
+  DESCRIPTION: Kalman-filtered momentum signal reducing noise
+  THEME_CONNECTION: Filtering removes noise while preserving momentum signal,
+    inspired by HMM state estimation approach
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Exponential smoothing as simple filter
+    alpha = 0.3  # smoothing parameter
+    filtered_return = 0
+    for r in returns[t-window:t]:
+      filtered_return = alpha * r + (1-alpha) * filtered_return
+    # Or: double exponential smoothing
+    # window: 20 seconds
+  EXPECTED_SIGN: Positive - positive filtered signal predicts positive return
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #15
+================================================================================
+TITLE: Optimal Strategies of High Frequency Traders
+AUTHORS: Jiangmin Xu
+YEAR: 2014
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2382378
+ACCESS: Full text
+
+DESCRIPTION:
+This paper models optimal HFT strategies, showing that depth imbalance serves
+as a signal for future price direction. The influence of depth imbalance on
+mid-price jumps is interpreted as short-term price momentum.
+
+RELEVANCE TO THEME:
+Directly models short-term price momentum in HFT context, showing how depth
+imbalance predicts price movements through momentum effects.
+
+RELEVANCE TO TASK:
+Provides theoretical foundation for depth imbalance as momentum signal and
+shows how HFTs exploit momentum patterns.
+
+CORE CONCEPT:
+HFTs use depth imbalance to predict mid-price direction. Positive depth
+imbalance indicates buying pressure, which causes upward price momentum.
+Momentum trading accounts for ~70% of HFT strategies for some stocks.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: depth_imbalance_momentum
+  DESCRIPTION: Order book depth imbalance as momentum signal
+  THEME_CONNECTION: Paper's core finding - depth imbalance is the primary
+    signal HFTs use for short-term momentum trading
+  FORMULA:
+    bid_depth = sum(bid_qty_{level}[t] for level in 1..N)
+    ask_depth = sum(ask_qty_{level}[t] for level in 1..N)
+    depth_imbalance = (bid_depth - ask_depth) / (bid_depth + ask_depth + epsilon)
+    # N: 1, 5, 10 levels
+  EXPECTED_SIGN: Positive - positive imbalance (more bids) predicts price up
+
+FEATURE 2:
+  NAME: depth_imbalance_change
+  DESCRIPTION: Change in depth imbalance as momentum acceleration
+  THEME_CONNECTION: Rising imbalance indicates momentum building, a key
+    signal for HFT momentum strategies
+  FORMULA:
+    # First compute depth imbalance at each timestamp
+    # depth_imbalance = (bid_depth - ask_depth) / (bid_depth + ask_depth + epsilon)
+    # where bid_depth = sum(bid_qty_{level} for level in 1..N)
+    # and ask_depth = sum(ask_qty_{level} for level in 1..N)
+
+    def compute_depth_imbalance(t, N=5):
+      bid_depth = sum(bid_qty_{level}[t] for level in 1..N)
+      ask_depth = sum(ask_qty_{level}[t] for level in 1..N)
+      return (bid_depth - ask_depth) / (bid_depth + ask_depth + epsilon)
+
+    imbalance_t = compute_depth_imbalance(t)
+    imbalance_prev = compute_depth_imbalance(t-window)
+    imbalance_change = imbalance_t - imbalance_prev
+    # window: 1, 5, 10 seconds; N: 1, 5, 10 levels
+  EXPECTED_SIGN: Positive - increasing bid imbalance predicts price up
+
+FEATURE 3:
+  NAME: weighted_depth_imbalance
+  DESCRIPTION: Distance-weighted depth imbalance
+  THEME_CONNECTION: Closer-to-midprice levels matter more for immediate
+    momentum - paper shows HFTs focus on near-term order book
+  FORMULA:
+    weighted_bid = 0
+    weighted_ask = 0
+    for level in 1..N:
+      distance = level  # or actual price distance
+      weight = 1 / distance
+      weighted_bid += weight * bid_qty_{level}[t]
+      weighted_ask += weight * ask_qty_{level}[t]
+    weighted_imbalance = (weighted_bid - weighted_ask) / (weighted_bid + weighted_ask + epsilon)
+    # N: 5, 10 levels
+  EXPECTED_SIGN: Positive - weighted bid excess predicts price increase
+
+FEATURE 4:
+  NAME: momentum_inventory_signal
+  DESCRIPTION: Combined momentum and inventory-based signal
+  THEME_CONNECTION: Paper shows HFTs combine momentum with inventory management -
+    momentum signal stronger when aligned with inventory needs
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+    momentum = midprice[t] - midprice[t-window]
+
+    # Compute depth imbalance
+    bid_depth = sum(bid_qty_{level}[t] for level in 1..N)  # N: 1, 5, 10 levels
+    ask_depth = sum(ask_qty_{level}[t] for level in 1..N)
+    imbalance = (bid_depth - ask_depth) / (bid_depth + ask_depth + epsilon)
+
+    # Combined signal: momentum confirmed by imbalance
+    combined_signal = sign(momentum) * abs(imbalance)
+    # Stronger when both agree
+    if sign(momentum) == sign(imbalance):
+      combined_signal *= 1.5
+    # window: 10 seconds
+  EXPECTED_SIGN: Positive - aligned momentum and imbalance predicts continuation
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #16
+================================================================================
+TITLE: VWAP: The Holy Grail for Day Trading Systems
+AUTHORS: Carlo Zarattini, Andrew Aziz
+YEAR: 2023
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4631351
+ACCESS: Full text
+
+DESCRIPTION:
+This paper explores the application of Volume Weighted Average Price (VWAP)
+in detecting market imbalances and enhancing trading decisions. A VWAP-based
+strategy achieves Sharpe Ratio of 2.1 with maximum drawdown of 9.4%.
+
+RELEVANCE TO THEME:
+VWAP provides a volume-weighted reference price. Price position relative to
+VWAP captures momentum - sustained trading above VWAP indicates buying momentum.
+
+RELEVANCE TO TASK:
+Provides VWAP-based features that capture volume-confirmed momentum, which has
+demonstrated strong out-of-sample performance.
+
+CORE CONCEPT:
+When price is above VWAP, the average buyer is in profit, creating positive
+sentiment and momentum. The strategy goes long when price > VWAP and short
+when price < VWAP.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: price_vwap_deviation
+  DESCRIPTION: Deviation of current price from VWAP
+  THEME_CONNECTION: Price above VWAP indicates buying momentum, below indicates
+    selling momentum - core momentum signal from the paper
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    vwap = sum(midprice * volume) / sum(volume)  # cumulative from session start
+    # Or rolling VWAP:
+    rolling_vwap = sum(midprice[t-window:t] * volume[t-window:t]) / sum(volume[t-window:t])
+    vwap_deviation = (midprice[t] - rolling_vwap) / rolling_vwap
+    # window: 60, 300, 600 seconds
+  EXPECTED_SIGN: Positive - price above VWAP predicts continued upward momentum
+
+FEATURE 2:
+  NAME: vwap_trend_momentum
+  DESCRIPTION: Trend of price-VWAP deviation over time
+  THEME_CONNECTION: Increasing deviation from VWAP indicates strengthening
+    momentum, decreasing indicates momentum fading
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    # Compute rolling VWAP
+    # rolling_vwap = sum(close[t-vwap_window:t] * volume[t-vwap_window:t]) / sum(volume[t-vwap_window:t])
+    def compute_vwap_deviation(t, vwap_window):
+      rolling_vwap = sum(midprice[t-vwap_window:t] * volume[t-vwap_window:t]) / sum(volume[t-vwap_window:t])
+      vwap_deviation = (midprice[t] - rolling_vwap) / rolling_vwap
+      return vwap_deviation
+
+    vwap_dev_t = compute_vwap_deviation(t, vwap_window)
+    vwap_dev_prev = compute_vwap_deviation(t-window, vwap_window)
+    vwap_trend = vwap_dev_t - vwap_dev_prev
+    # window: 10, 30, 60 seconds; vwap_window: 60, 300, 600 seconds
+  EXPECTED_SIGN: Positive - increasing positive deviation predicts continuation
+
+FEATURE 3:
+  NAME: vwap_cross_signal
+  DESCRIPTION: Signal when price crosses VWAP
+  THEME_CONNECTION: VWAP crossovers are momentum regime change signals -
+    crossing above indicates momentum shift to positive
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    # Compute rolling VWAP at each timestamp
+    # rolling_vwap[t] = sum(midprice[t-vwap_window:t] * volume[t-vwap_window:t]) / sum(volume[t-vwap_window:t])
+    vwap_window = 300  # 5 minutes, configurable: 60, 300, 600 seconds
+
+    rolling_vwap_t = sum(midprice[t-vwap_window:t] * volume[t-vwap_window:t]) / sum(volume[t-vwap_window:t])
+    rolling_vwap_t1 = sum(midprice[t-1-vwap_window:t-1] * volume[t-1-vwap_window:t-1]) / sum(volume[t-1-vwap_window:t-1])
+
+    prev_deviation = midprice[t-1] - rolling_vwap_t1
+    curr_deviation = midprice[t] - rolling_vwap_t
+    # Detect cross
+    cross_up = (prev_deviation <= 0) and (curr_deviation > 0)
+    cross_down = (prev_deviation >= 0) and (curr_deviation < 0)
+    cross_signal = 1 if cross_up else (-1 if cross_down else 0)
+  EXPECTED_SIGN: Positive - cross above VWAP predicts positive returns
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #17
+================================================================================
+TITLE: Short-term Reversals, Short-term Momentum, and News-driven Trading Activity
+AUTHORS: Multiple
+YEAR: 2021
+URL/DOI: https://www.sciencedirect.com/science/article/abs/pii/S0378426621000261
+ACCESS: Full text (Journal of Banking & Finance)
+
+DESCRIPTION:
+This paper studies how trading activity distinguishes momentum from reversal.
+Low turnover stocks show reversals while high turnover stocks show momentum.
+Trading activity proxies for both liquidity and news flow.
+
+RELEVANCE TO THEME:
+Directly identifies when momentum vs reversal dominates - high trading activity
+indicates momentum regime, critical for HFT signal construction.
+
+RELEVANCE TO TASK:
+Provides volume/turnover-based conditioning for momentum signals that improve
+signal reliability.
+
+CORE CONCEPT:
+Short-term reversal weakens as turnover increases. High turnover stocks display
+short-term momentum rather than reversal, suggesting volume-conditioned momentum
+signals.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: volume_conditioned_momentum
+  DESCRIPTION: Momentum signal conditioned on trading volume
+  THEME_CONNECTION: Paper shows high volume leads to momentum, low volume to
+    reversal - condition momentum signal on volume regime
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    momentum = mean(returns[t-window:t])
+    current_vol = volume[t]
+    avg_vol = mean(volume[t-vol_window:t])
+    vol_ratio = current_vol / (avg_vol + epsilon)
+    # High volume: use momentum; Low volume: reduce/reverse
+    if vol_ratio > 1.5:
+      signal = momentum
+    elif vol_ratio < 0.5:
+      signal = -momentum * 0.5  # expect reversal
+    else:
+      signal = momentum * vol_ratio
+    # window: 10, vol_window: 60 seconds
+  EXPECTED_SIGN: Positive - high volume confirms momentum signal
+
+FEATURE 2:
+  NAME: turnover_momentum_interaction
+  DESCRIPTION: Interaction of momentum with relative turnover
+  THEME_CONNECTION: Paper's key finding - momentum signal multiplied by turnover
+    creates effective trading signal
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    momentum = sum(returns[t-window:t])
+    turnover = volume[t] / mean(volume[t-long_window:t])
+    interaction = momentum * turnover
+    # window: 10, long_window: 300 seconds
+  EXPECTED_SIGN: Positive - high turnover amplifies momentum signal
+
+FEATURE 3:
+  NAME: momentum_volume_regime
+  DESCRIPTION: Binary indicator for momentum vs reversal regime based on volume
+  THEME_CONNECTION: Identifies current market regime (momentum or reversal)
+    based on volume levels
+  FORMULA:
+    current_vol = mean(volume[t-short:t])
+    historical_vol = mean(volume[t-long:t])
+    vol_percentile = rank(current_vol among historical_vol)
+    # High volume (top 30%) = momentum regime
+    # Low volume (bottom 30%) = reversal regime
+    regime = 1 if vol_percentile > 0.7 else (-1 if vol_percentile < 0.3 else 0)
+    # short: 10, long: 300 seconds
+  EXPECTED_SIGN: Positive - momentum regime predicts return continuation
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #18
+================================================================================
+TITLE: Time Series Momentum and Reversal: Intraday Information from Realized Semivariance
+AUTHORS: Multiple
+YEAR: 2023
+URL/DOI: https://www.sciencedirect.com/science/article/abs/pii/S0927539823000245
+ACCESS: Full text (Journal of Financial Markets)
+
+DESCRIPTION:
+This paper links time series momentum dynamics to realized semivariance patterns.
+The asymmetry between positive and negative semivariance characterizes momentum
+lifecycle, helping predict when momentum will reverse.
+
+RELEVANCE TO THEME:
+Semivariance decomposition provides insights into momentum strength and
+sustainability - useful for timing momentum entries and exits.
+
+RELEVANCE TO TASK:
+Provides semivariance-based features that capture the asymmetric nature of
+momentum moves and predict momentum reversals.
+
+CORE CONCEPT:
+Realized semivariance (positive vs negative returns' variance) captures the
+asymmetry in price moves. High positive semivariance relative to negative
+indicates upward momentum; reversal occurs when this ratio changes.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: semivariance_ratio
+  DESCRIPTION: Ratio of positive to negative realized semivariance
+  THEME_CONNECTION: Paper shows semivariance asymmetry characterizes momentum -
+    higher positive semivariance indicates upward momentum
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    positive_returns = [r for r in returns[t-window:t] if r > 0]
+    negative_returns = [r for r in returns[t-window:t] if r < 0]
+    positive_semivar = sum(r**2 for r in positive_returns) / window
+    negative_semivar = sum(r**2 for r in negative_returns) / window
+    semivar_ratio = (positive_semivar - negative_semivar) / (positive_semivar + negative_semivar + epsilon)
+    # window: 30, 60, 300 seconds
+  EXPECTED_SIGN: Positive - higher positive semivariance predicts positive returns
+
+FEATURE 2:
+  NAME: semivariance_momentum
+  DESCRIPTION: Change in semivariance ratio as momentum acceleration signal
+  THEME_CONNECTION: Rising semivariance ratio indicates momentum building,
+    falling ratio signals momentum reversal
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Compute semivariance ratio at each timestamp
+    def compute_semivariance_ratio(t, sv_window):
+      positive_returns = [r for r in returns[t-sv_window:t] if r > 0]
+      negative_returns = [r for r in returns[t-sv_window:t] if r < 0]
+      positive_semivar = sum(r**2 for r in positive_returns) / sv_window
+      negative_semivar = sum(r**2 for r in negative_returns) / sv_window
+      semivar_ratio = (positive_semivar - negative_semivar) / (positive_semivar + negative_semivar + epsilon)
+      return semivar_ratio
+
+    semivar_ratio_t = compute_semivariance_ratio(t, sv_window)
+    semivar_ratio_prev = compute_semivariance_ratio(t-window, sv_window)
+    semivar_momentum = semivar_ratio_t - semivar_ratio_prev
+    # window: 30 seconds; sv_window: 30, 60, 300 seconds
+  EXPECTED_SIGN: Positive - increasing positive semivar ratio predicts continuation
+
+FEATURE 3:
+  NAME: realized_skewness_momentum
+  DESCRIPTION: Realized skewness as momentum asymmetry measure
+  THEME_CONNECTION: Positive skewness in returns indicates upward momentum with
+    occasional large up moves - related to semivariance asymmetry
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    mean_ret = mean(returns[t-window:t])
+    std_ret = std(returns[t-window:t])
+    skewness = mean((returns[t-window:t] - mean_ret)**3) / (std_ret**3 + epsilon)
+    # window: 30, 60 seconds
+  EXPECTED_SIGN: Positive - positive skewness indicates upward momentum
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #19
+================================================================================
+TITLE: Cross-sectional Momentum in Cryptocurrency Markets
+AUTHORS: Leigh Drogen, Corey Hoffstein, Kevin Otte
+YEAR: 2023
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4322637
+ACCESS: Full text
+
+DESCRIPTION:
+This paper documents substantial evidence of short-term momentum in cryptocurrency
+markets. Assets performing best (worst) over 30 days continue to outperform
+(underperform) over subsequent 7 days. Long-only momentum strategies deliver
+excess returns.
+
+RELEVANCE TO THEME:
+Demonstrates that momentum effects are strong and exploitable in crypto markets
+at short horizons, providing evidence for momentum signal effectiveness.
+
+RELEVANCE TO TASK:
+Provides specific lookback/forward periods where momentum is strongest, informing
+window parameter selection for HFT momentum signals.
+
+CORE CONCEPT:
+Short-term momentum anomaly in crypto: recent winners continue winning, recent
+losers continue losing. The effect is strongest at 30-day lookback with 7-day
+forward period.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: rank_momentum_signal
+  DESCRIPTION: Return rank as momentum indicator
+  THEME_CONNECTION: Paper uses ranked returns for momentum signal construction -
+    ranking provides robust signal across different volatility levels
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    cumulative_return = (midprice[t] - midprice[t-window]) / midprice[t-window]
+    # Rank current return vs historical returns
+    historical_returns = [(midprice[t-i] - midprice[t-i-window]) / midprice[t-i-window]
+                          for i in range(1, rank_window+1)]
+    rank = sum(cumulative_return > hr for hr in historical_returns) / rank_window
+    momentum_signal = rank - 0.5  # centered at 0
+    # window: 30, rank_window: 100 seconds
+  EXPECTED_SIGN: Positive - high rank (recent winner) predicts continued winning
+
+FEATURE 2:
+  NAME: momentum_breakout_signal
+  DESCRIPTION: Signal when price breaks recent high/low with momentum
+  THEME_CONNECTION: Breakouts with strong momentum tend to continue per
+    momentum effect documented in crypto
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    recent_high = max(midprice[t-window:t])
+    recent_low = min(midprice[t-window:t])
+    price_range = recent_high - recent_low
+    # Breakout signal
+    if midprice[t] > recent_high:
+      signal = (midprice[t] - recent_high) / (price_range + epsilon)
+    elif midprice[t] < recent_low:
+      signal = (midprice[t] - recent_low) / (price_range + epsilon)
+    else:
+      signal = 0
+    # window: 60, 300 seconds
+  EXPECTED_SIGN: Positive - upward breakout predicts continuation
+
+FEATURE 3:
+  NAME: relative_strength_momentum
+  DESCRIPTION: Relative strength of recent returns vs longer history
+  THEME_CONNECTION: Strong recent performance relative to history indicates
+    momentum, key finding from crypto momentum research
+  FORMULA:
+    # Compute midprice
+    midprice = (bid_price_1 + ask_price_1) / 2
+
+    short_return = (midprice[t] - midprice[t-short]) / midprice[t-short]
+    long_return = (midprice[t] - midprice[t-long]) / midprice[t-long]
+    relative_strength = short_return / (abs(long_return) + epsilon)
+    # Positive when short outperforming long history
+    # short: 10, long: 60 seconds
+  EXPECTED_SIGN: Positive - high relative strength predicts continuation
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+================================================================================
+PAPER #20
+================================================================================
+TITLE: Intraday Market Return Predictability Culled from the Factor Zoo
+AUTHORS: Saketh Aleti, Tim Bollerslev, Mathias Siggaard
+YEAR: 2023
+URL/DOI: https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4388560
+ACCESS: Full text
+
+DESCRIPTION:
+This paper provides strong empirical evidence for time-series predictability of
+intraday returns using machine learning on high-frequency data. They show that
+exploiting lagged high-frequency features achieves significant predictive power.
+
+RELEVANCE TO THEME:
+Directly demonstrates high-frequency return predictability using momentum-based
+features, with rigorous empirical testing of feature importance.
+
+RELEVANCE TO TASK:
+Identifies which high-frequency features have the most predictive power for
+intraday return prediction, informing feature selection priorities.
+
+CORE CONCEPT:
+Machine learning applied to high-frequency data can identify complex momentum
+patterns. Lagged returns and order flow features consistently show predictive
+power across the "factor zoo" of potential predictors.
+
+FEATURES EXTRACTED:
+
+FEATURE 1:
+  NAME: multi_horizon_momentum
+  DESCRIPTION: Combined momentum signals across multiple time horizons
+  THEME_CONNECTION: Paper finds momentum at different horizons captures different
+    information - combining them improves prediction
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    mom_1s = returns[t-1]
+    mom_5s = mean(returns[t-5:t])
+    mom_10s = mean(returns[t-10:t])
+    mom_30s = mean(returns[t-30:t])
+    mom_60s = mean(returns[t-60:t])
+    # Weighted combination (weights can be learned)
+    multi_mom = 0.3*mom_1s + 0.25*mom_5s + 0.2*mom_10s + 0.15*mom_30s + 0.1*mom_60s
+  EXPECTED_SIGN: Positive - positive combined momentum predicts positive return
+
+FEATURE 2:
+  NAME: factor_momentum_composite
+  DESCRIPTION: Composite of multiple momentum-related factors
+  THEME_CONNECTION: Paper tests "factor zoo" - combining top momentum factors
+    creates robust signal
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Price momentum
+    price_mom = (midprice[t] - midprice[t-window]) / midprice[t-window]
+    # Volume momentum
+    vol_mom = (volume[t] - mean(volume[t-window:t])) / (std(volume[t-window:t]) + epsilon)
+    # Imbalance momentum
+    imbalance = (buy_volume - sell_volume) / (volume + epsilon)
+    imb_mom = imbalance[t] - mean([imbalance[t-i] for i in range(1, window+1)])
+    # Composite
+    composite = 0.4*price_mom + 0.3*sign(price_mom)*vol_mom + 0.3*imb_mom
+    # window: 30 seconds
+  EXPECTED_SIGN: Positive - high composite indicates strong momentum
+
+FEATURE 3:
+  NAME: lagged_feature_momentum
+  DESCRIPTION: Lagged momentum features at specific intervals
+  THEME_CONNECTION: Paper shows specific lags have predictive power -
+    extract features at those lags
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    # Features at specific lags
+    lag_features = {
+      'ret_lag1': returns[t-1],
+      'ret_lag5': returns[t-5],
+      'ret_lag10': returns[t-10],
+      'cum_ret_1_5': sum(returns[t-5:t-1]),
+      'cum_ret_5_10': sum(returns[t-10:t-5]),
+    }
+    # Simple signal: weighted combination
+    signal = lag_features['ret_lag1'] + 0.5*lag_features['cum_ret_1_5']
+  EXPECTED_SIGN: Positive - positive lagged returns predict positive future
+
+FEATURE 4:
+  NAME: predictability_weighted_momentum
+  DESCRIPTION: Momentum signal weighted by recent predictability
+  THEME_CONNECTION: Paper shows predictability varies over time - weight
+    signal by current predictability regime
+  FORMULA:
+    # Compute midprice and returns
+    midprice = (bid_price_1 + ask_price_1) / 2
+    returns = diff(midprice) / midprice[:-1]
+
+    momentum = mean(returns[t-window:t])
+    # Estimate recent predictability: autocorrelation magnitude
+    autocorr = abs(correlation(returns[t-window:t], returns[t-window-1:t-1]))
+    # Weight momentum by predictability
+    weighted_signal = momentum * (1 + autocorr)
+    # window: 30 seconds
+  EXPECTED_SIGN: Positive - momentum signal enhanced in predictable regime
+
+VERIFICATION:
+[x] URL/DOI provided
+[x] Formula uses only available data
+[x] No lookahead bias
+[x] Not duplicate of existing feature
+[x] Paper directly relates to theme: price momentum signals in HFT
+[x] All features directly relate to theme: price momentum signals in HFT
+================================================================================
+
+
+================================================================================
+FEATURE SUMMARY
+================================================================================
+
+THEME: Price Momentum Signals in High-Frequency Trading (HFT)
+
+TOTAL: 66 features extracted from 20 papers
+
+THEME RELEVANCE FINAL CHECK:
+All 66 features are directly related to price momentum signals in HFT. Features
+capture various aspects of momentum including: return-based momentum, order flow
+momentum, volume-confirmed momentum, regime-adaptive momentum, and volatility-
+adjusted momentum signals.
+
+FEATURE TABLE:
+| #  | Feature Name                    | Source Paper | Theme Connection                          | Expected Sign | Complexity |
+|----|--------------------------------|--------------|-------------------------------------------|---------------|------------|
+| 1  | return_momentum_signal         | Paper #1     | Direct time series momentum               | Positive      | Simple     |
+| 2  | scaled_return_momentum         | Paper #1     | Vol-adjusted momentum                     | Positive      | Simple     |
+| 3  | cumulative_return_momentum     | Paper #1     | Cumulative directional move               | Positive      | Simple     |
+| 4  | early_session_return           | Paper #2     | Intraday momentum                         | Positive      | Simple     |
+| 5  | return_persistence_ratio       | Paper #2     | Direction persistence                     | Positive      | Simple     |
+| 6  | intraday_momentum_strength     | Paper #2     | Combined consistency & magnitude          | Positive      | Medium     |
+| 7  | transaction_imbalance          | Paper #3     | Trade momentum                            | Positive      | Simple     |
+| 8  | short_horizon_return           | Paper #3     | HF return continuation                    | Positive      | Simple     |
+| 9  | trade_count_momentum           | Paper #3     | Activity-based momentum                   | Positive      | Simple     |
+| 10 | signed_trade_intensity         | Paper #3     | Intensity-weighted momentum               | Positive      | Medium     |
+| 11 | reversal_adjusted_momentum     | Paper #4     | Clean momentum signal                     | Positive      | Medium     |
+| 12 | liquidity_filtered_return      | Paper #4     | Liquidity-adjusted momentum               | Positive      | Medium     |
+| 13 | continuation_vs_reversal_ratio | Paper #4     | Regime identification                     | Positive      | Medium     |
+| 14 | order_flow_imbalance_L1        | Paper #5     | Top-of-book momentum                      | Positive      | Simple     |
+| 15 | integrated_order_flow_imbalance| Paper #5     | Multi-level OFI momentum                  | Positive      | Medium     |
+| 16 | ofi_momentum                   | Paper #5     | OFI acceleration                          | Positive      | Simple     |
+| 17 | volume_weighted_ofi            | Paper #5     | Volume-confirmed OFI                      | Positive      | Medium     |
+| 18 | multi_level_ofi                | Paper #6     | Aggregated depth momentum                 | Positive      | Medium     |
+| 19 | lagged_ofi_momentum            | Paper #6     | Lagged OFI prediction                     | Positive      | Medium     |
+| 20 | ofi_price_sensitivity          | Paper #6     | Price responsiveness to OFI               | Positive      | Medium     |
+| 21 | trade_imbalance_autocorr       | Paper #7     | Autocorrelated imbalance                  | Positive      | Medium     |
+| 22 | lagged_imbalance_signal        | Paper #7     | Order splitting momentum                  | Positive      | Simple     |
+| 23 | imbalance_persistence          | Paper #7     | Sustained imbalance                       | Positive      | Simple     |
+| 24 | ema_momentum_signal            | Paper #8     | EMA-smoothed momentum                     | Positive      | Simple     |
+| 25 | dual_ema_crossover             | Paper #8     | Fast/slow EMA crossover                   | Positive      | Simple     |
+| 26 | momentum_acceleration          | Paper #8     | Momentum second derivative                | Positive      | Simple     |
+| 27 | trend_strength_indicator       | Paper #8     | Path efficiency momentum                  | Positive      | Medium     |
+| 28 | return_autocorrelation         | Paper #9     | AC-driven momentum                        | Positive      | Medium     |
+| 29 | partial_autocorrelation        | Paper #9     | Direct momentum measure                   | Positive      | Medium     |
+| 30 | rolling_momentum_coefficient   | Paper #9     | Time-varying predictability               | Positive      | Medium     |
+| 31 | recent_return_momentum         | Paper #10    | Very short-term momentum                  | Positive      | Simple     |
+| 32 | volatility_conditioned_momentum| Paper #10    | Vol-enhanced momentum                     | Positive      | Simple     |
+| 33 | return_dispersion_momentum     | Paper #10    | Dispersion-weighted momentum              | Positive      | Medium     |
+| 34 | lagged_return_vector           | Paper #11    | Multi-lag features                        | Positive      | Simple     |
+| 35 | return_momentum_zscore         | Paper #11    | Normalized momentum                       | Positive      | Simple     |
+| 36 | momentum_rank                  | Paper #11    | Rank-based momentum                       | Positive      | Medium     |
+| 37 | momentum_reversal_regime       | Paper #12    | Regime-adaptive momentum                  | Positive      | Medium     |
+| 38 | overnight_momentum_spillover   | Paper #12    | Session gap momentum                      | Positive      | Simple     |
+| 39 | intraday_momentum_score        | Paper #12    | Combined momentum score                   | Positive      | Medium     |
+| 40 | price_momentum_over_spread     | Paper #13    | Spread-normalized momentum                | Positive      | Simple     |
+| 41 | bid_ask_pressure_momentum      | Paper #13    | Order book pressure change                | Positive      | Simple     |
+| 42 | mid_price_derivative           | Paper #13    | Price velocity                            | Positive      | Simple     |
+| 43 | mid_price_acceleration         | Paper #13    | Price acceleration                        | Positive      | Simple     |
+| 44 | momentum_state_probability     | Paper #14    | Regime probability                        | Positive      | Medium     |
+| 45 | regime_transition_signal       | Paper #14    | Regime change detection                   | Positive      | Medium     |
+| 46 | filtered_momentum_signal       | Paper #14    | Noise-filtered momentum                   | Positive      | Simple     |
+| 47 | depth_imbalance_momentum       | Paper #15    | Depth-based momentum                      | Positive      | Simple     |
+| 48 | depth_imbalance_change         | Paper #15    | Imbalance acceleration                    | Positive      | Simple     |
+| 49 | weighted_depth_imbalance       | Paper #15    | Distance-weighted imbalance               | Positive      | Medium     |
+| 50 | momentum_inventory_signal      | Paper #15    | Combined momentum-imbalance               | Positive      | Medium     |
+| 51 | price_vwap_deviation           | Paper #16    | VWAP momentum                             | Positive      | Simple     |
+| 52 | vwap_trend_momentum            | Paper #16    | VWAP deviation trend                      | Positive      | Simple     |
+| 53 | vwap_cross_signal              | Paper #16    | VWAP crossover                            | Positive      | Simple     |
+| 54 | volume_conditioned_momentum    | Paper #17    | Volume-regime momentum                    | Positive      | Medium     |
+| 55 | turnover_momentum_interaction  | Paper #17    | Turnover-amplified momentum               | Positive      | Simple     |
+| 56 | momentum_volume_regime         | Paper #17    | Volume-based regime                       | Positive      | Medium     |
+| 57 | semivariance_ratio             | Paper #18    | Semivariance asymmetry                    | Positive      | Medium     |
+| 58 | semivariance_momentum          | Paper #18    | Semivariance trend                        | Positive      | Medium     |
+| 59 | realized_skewness_momentum     | Paper #18    | Skewness-based momentum                   | Positive      | Medium     |
+| 60 | rank_momentum_signal           | Paper #19    | Ranked return momentum                    | Positive      | Medium     |
+| 61 | momentum_breakout_signal       | Paper #19    | Breakout momentum                         | Positive      | Medium     |
+| 62 | relative_strength_momentum     | Paper #19    | Short vs long return ratio                | Positive      | Simple     |
+| 63 | multi_horizon_momentum         | Paper #20    | Multi-scale momentum                      | Positive      | Medium     |
+| 64 | factor_momentum_composite      | Paper #20    | Combined factor momentum                  | Positive      | Medium     |
+| 65 | lagged_feature_momentum        | Paper #20    | Specific lag features                     | Positive      | Simple     |
+| 66 | predictability_weighted_momentum| Paper #20   | Adaptive weighted momentum                | Positive      | Medium     |
+
+FEATURE GAPS IDENTIFIED:
+- Cross-asset momentum spillover features (requires multiple assets)
+- News sentiment momentum integration (requires text data)
+- Options-implied momentum features (requires options data)
+- High-frequency seasonality momentum (time-of-day effects)
+
+IMPLEMENTATION PRIORITY:
+
+High priority (implement first):
+- return_momentum_signal: Simplest, direct momentum measure
+- transaction_imbalance: Top predictor per Ait-Sahalia et al.
+- order_flow_imbalance_L1: Core microstructure momentum signal
+- depth_imbalance_momentum: Primary HFT signal per Xu (2014)
+- ema_momentum_signal: Widely used, robust performance
+- short_horizon_return: Highly predictive at HF per multiple papers
+- price_vwap_deviation: Strong empirical performance (Sharpe 2.1)
+
+Medium priority:
+- scaled_return_momentum: Risk-adjusted version of basic signal
+- integrated_order_flow_imbalance: Multi-level improves prediction
+- dual_ema_crossover: Captures momentum acceleration
+- volume_conditioned_momentum: Volume regime improves signal
+- momentum_reversal_regime: Adapts to market conditions
+- lagged_ofi_momentum: Lagged OFI adds predictive power
+- semivariance_ratio: Novel momentum asymmetry measure
+
+Low priority (complex or uncertain value):
+- partial_autocorrelation: More complex computation, marginal gain
+- momentum_rank: Requires longer history for ranking
+- regime_transition_signal: Complex regime detection
+- factor_momentum_composite: Multiple factors to combine
+- predictability_weighted_momentum: Requires estimating predictability
+
+================================================================================
+
+
+================================================================================
+ARCHIVE / WORKING MEMORY
+================================================================================
+
+THEME: Price Momentum Signals in High-Frequency Trading (HFT)
+
+PROGRESS LOG:
+- [2025-11-26] Started research on theme: price momentum signals in HFT
+- [2025-11-26] Paper #1 completed: Time Series Momentum (Moskowitz et al.)
+- [2025-11-26] Paper #2 completed: Market Intraday Momentum (Gao et al.)
+- [2025-11-26] Paper #3 completed: How and When are HF Returns Predictable? (Ait-Sahalia et al.)
+- [2025-11-26] Paper #4 completed: Intraday Patterns in Cross-Section (Heston et al.)
+- [2025-11-26] Paper #5 completed: Deep Order Flow Imbalance (Kolm et al.)
+- [2025-11-26] Paper #6 completed: Cross-Impact of OFI (Cont et al.)
+- [2025-11-26] Paper #7 completed: Order Imbalance and Returns (Chordia & Subrahmanyam)
+- [2025-11-26] Paper #8 completed: Design and Analysis of Momentum Strategies (arXiv)
+- [2025-11-26] Paper #9 completed: Momentum and Autocorrelation (Lewellen)
+- [2025-11-26] Paper #10 completed: Short-term Momentum Everywhere (Huang et al.)
+- [2025-11-26] Paper #11 completed: Intraday Stock Predictability (Liu & Stentoft)
+- [2025-11-26] Paper #12 completed: Intraday Return Predictability Crypto (Wen et al.)
+- [2025-11-26] Paper #13 completed: Benchmark Dataset Mid-Price (Ntakaris et al.)
+- [2025-11-26] Paper #14 completed: HMM Intraday Momentum (arXiv)
+- [2025-11-26] Paper #15 completed: Optimal Strategies of HFT (Xu)
+- [2025-11-26] Paper #16 completed: VWAP Day Trading (Zarattini & Aziz)
+- [2025-11-26] Paper #17 completed: Short-term Reversals and Momentum (JBF)
+- [2025-11-26] Paper #18 completed: TSM and Semivariance (JFM)
+- [2025-11-26] Paper #19 completed: Cross-sectional Momentum Crypto (Drogen et al.)
+- [2025-11-26] Paper #20 completed: Intraday Factor Zoo (Aleti et al.)
+- [2025-11-26] Feature summary completed
+
+FEATURES CREATED (for duplicate checking):
+- return_momentum_signal: Sign of past return over lookback
+- scaled_return_momentum: Volatility-adjusted return momentum
+- cumulative_return_momentum: Sum of signed returns
+- early_session_return: Return from session open
+- return_persistence_ratio: Ratio of same-direction returns
+- intraday_momentum_strength: Consistency * magnitude
+- transaction_imbalance: Net buy-sell volume normalized
+- short_horizon_return: Mean return over short lookback
+- trade_count_momentum: Change in trade activity
+- signed_trade_intensity: Direction-weighted intensity
+- reversal_adjusted_momentum: Momentum minus reversal component
+- liquidity_filtered_return: Spread-adjusted return
+- continuation_vs_reversal_ratio: Count continuation vs reversal
+- order_flow_imbalance_L1: OFI at best bid/ask
+- integrated_order_flow_imbalance: Multi-level OFI
+- ofi_momentum: Change in OFI over time
+- volume_weighted_ofi: OFI weighted by volume
+- multi_level_ofi: Aggregated OFI across levels
+- lagged_ofi_momentum: Cumulative lagged OFI
+- ofi_price_sensitivity: Price change per OFI
+- trade_imbalance_autocorr: Autocorrelation of imbalance
+- lagged_imbalance_signal: Lagged imbalance predictor
+- imbalance_persistence: Duration of same-sign imbalance
+- ema_momentum_signal: EMA of returns
+- dual_ema_crossover: Fast-slow EMA difference
+- momentum_acceleration: Rate of change of momentum
+- trend_strength_indicator: Net move / total path
+- return_autocorrelation: First-order autocorrelation
+- partial_autocorrelation: PACF at lag 1
+- rolling_momentum_coefficient: Rolling regression beta
+- recent_return_momentum: Very recent return
+- volatility_conditioned_momentum: Vol-enhanced momentum
+- return_dispersion_momentum: Dispersion-weighted momentum
+- lagged_return_vector: Multiple lagged returns
+- return_momentum_zscore: Z-score normalized momentum
+- momentum_rank: Rank vs historical momentum
+- momentum_reversal_regime: Regime indicator
+- overnight_momentum_spillover: Session gap return
+- intraday_momentum_score: Combined score
+- price_momentum_over_spread: Spread-normalized momentum
+- bid_ask_pressure_momentum: Change in bid/ask ratio
+- mid_price_derivative: Price velocity
+- mid_price_acceleration: Price acceleration
+- momentum_state_probability: Regime probability
+- regime_transition_signal: Regime change detector
+- filtered_momentum_signal: Smoothed momentum
+- depth_imbalance_momentum: Depth imbalance signal
+- depth_imbalance_change: Change in depth imbalance
+- weighted_depth_imbalance: Distance-weighted imbalance
+- momentum_inventory_signal: Combined momentum-imbalance
+- price_vwap_deviation: Price vs VWAP
+- vwap_trend_momentum: VWAP deviation trend
+- vwap_cross_signal: VWAP crossover signal
+- volume_conditioned_momentum: Volume-regime momentum
+- turnover_momentum_interaction: Turnover * momentum
+- momentum_volume_regime: Volume regime indicator
+- semivariance_ratio: Positive/negative semivariance
+- semivariance_momentum: Change in semivariance ratio
+- realized_skewness_momentum: Return skewness
+- rank_momentum_signal: Ranked return momentum
+- momentum_breakout_signal: Breakout signal
+- relative_strength_momentum: Short/long return ratio
+- multi_horizon_momentum: Multi-scale combined momentum
+- factor_momentum_composite: Combined factor signal
+- lagged_feature_momentum: Specific lag features
+- predictability_weighted_momentum: Adaptive weighted signal
+
+REJECTED FEATURES (not directly related to theme):
+- None. All extracted features are directly related to price momentum signals.
+
+SEARCH QUERIES USED:
+- "price momentum high frequency trading HFT academic paper SSRN arXiv"
+- "intraday momentum microstructure price prediction academic research"
+- "short-term momentum trading signals order flow academic paper"
+- "time series momentum high frequency tick data return prediction SSRN"
+- "market microstructure momentum return autocorrelation LOB academic paper"
+- "trade imbalance order flow momentum price impact research paper"
+- "short-term reversal return predictability high frequency trading academic"
+- "volume weighted average price VWAP momentum signal academic paper"
+- "tick momentum bid ask spread microstructure price prediction"
+- "price momentum cryptocurrency bitcoin order book academic research"
+- "intraday return predictability SSRN quantitative finance high frequency"
+- "trade direction price impact momentum microstructure empirical"
+- "signed trade return prediction order flow imbalance LOB paper"
+- "trend following high frequency intraday signal momentum quantitative"
+- "return continuation return reversal market microstructure LOB academic"
+- "exponential moving average return prediction high frequency trading signal"
+- "realized volatility momentum signal price prediction academic paper"
+- "price change autocorrelation tick data microstructure empirical evidence"
+- "midprice prediction order book machine learning high frequency returns"
+- "net order flow price impact autocorrelation prediction microstructure"
+
+NOTES & REMINDERS:
+- All 66 features are directly related to price momentum in HFT context
+- Priority given to simple, interpretable features over complex ones
+- All formulas use only available data columns (LOB, trades, derived)
+- Lookback windows are parameterized for flexibility
+- Most features have positive expected correlation with returns
+- Volume-conditioning improves momentum signal reliability per multiple papers
+- Regime detection (momentum vs reversal) is important consideration
+- REMINDER: Only include features DIRECTLY related to price momentum signals in HFT
+
+================================================================================
+END OF RESEARCH DOCUMENT
+================================================================================

@@ -1,0 +1,251 @@
+"""
+Signal Pipeline for Horizon 5 (5-second prediction)
+====================================================
+
+This module defines the complete data flow from raw market data
+to return prediction for 5-second horizon.
+
+Data Flow:
+    Raw Tick Data -> Aggregators -> Secondly Data -> Operators -> Features -> Model -> Prediction
+
+Features for this horizon (ranked by importance):
+    1. orderbook_volume_skew_top1      - Top-of-book bid-ask imbalance
+    2. normalized_changed_in_ob_skew   - Z-scored change in orderbook skew
+    3. lob_slope_regression_3lvl_5s    - LOB slope asymmetry (levels 1-3, 5s lookback)
+    4. change_in_ob_skew_deep_10s      - Deep orderbook skew change (levels 4-5, 10s)
+    5. trades_vol_normalised_volume_1  - Normalized trade volume imbalance
+    6. change_in_ob_skew_deep_5s       - Deep orderbook skew change (levels 4-5, 5s)
+    7. change_in_ob_skew_deep_600s     - Deep orderbook skew change (levels 4-5, 600s)
+    8. lagged_return_predictor_1s      - Lagged 1s return for momentum
+
+Total Features: 8
+Prediction Horizon: 5 seconds
+Output: Standardized return forecast
+
+Differences from Horizon 1:
+    - Adds change_in_ob_skew_deep_10s (10s lookback for deep skew)
+    - Same base feature set otherwise
+
+================================================================================
+"""
+
+import polars as pl
+from typing import Dict, List, Tuple
+from dataclasses import dataclass
+import sys
+import os
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from common.operators import (
+    rolling_sum, rolling_mean, rolling_zscore, rolling_difference,
+    rolling_pct_change, rolling_rank, rolling_shift,
+    custom_subtract_matrix, custom_add_matrix, custom_divide_matrix,
+    custom_multiply_matrix, custom_add_scalar, custom_divide_scalar,
+    custom_multiply_scalar, custom_clip, custom_abs, custom_log,
+    custom_signed_log1p, custom_signed_power, EPSILON,
+)
+from common.aggregators import aggregate_all
+
+
+# =============================================================================
+# FEATURE DEFINITIONS
+# =============================================================================
+
+FEATURE_NAMES = [
+    "orderbook_volume_skew_top1",
+    "normalized_changed_in_ob_skew",
+    "lob_slope_regression_3lvl_5s",
+    "change_in_ob_skew_deep_10s",      # NEW for this horizon
+    "trades_vol_normalised_volume_1",
+    "change_in_ob_skew_deep_5s",
+    "change_in_ob_skew_deep_600s",
+    "lagged_return_predictor_1s",
+]
+
+
+# =============================================================================
+# FEATURE COMPUTATION
+# =============================================================================
+
+class FeatureComputer:
+    """Computes all features for Horizon 5."""
+
+    def __init__(self):
+        self.epsilon = EPSILON
+
+    def _to_feature_df(self, df: pl.DataFrame, col: str) -> pl.DataFrame:
+        return df.select([
+            pl.col("bucket_ts").alias("timestamp"),
+            pl.col("instrument"),
+            pl.col(col).alias("value"),
+        ])
+
+    def compute_orderbook_volume_skew_top1(self, data: pl.DataFrame) -> pl.DataFrame:
+        """(bid_01_qty - ask_01_qty) / (bid_01_qty + ask_01_qty)"""
+        bid = self._to_feature_df(data, "bid_01_qty")
+        ask = self._to_feature_df(data, "ask_01_qty")
+        numerator = custom_subtract_matrix(bid, ask)
+        denominator = custom_add_scalar(custom_add_matrix(bid, ask), self.epsilon)
+        return custom_divide_matrix(numerator, denominator)
+
+    def compute_normalized_changed_in_ob_skew(self, data: pl.DataFrame) -> pl.DataFrame:
+        """zscore(diff(skew, 1) / 2, 10) / 3"""
+        skew = self.compute_orderbook_volume_skew_top1(data)
+        change = rolling_difference(skew, lag=1)
+        scaled = custom_divide_scalar(change, 2.0)
+        zscore = rolling_zscore(scaled, window=10)
+        return custom_divide_scalar(zscore, 3.0)
+
+    def compute_lob_slope_regression_3lvl_5s(self, data: pl.DataFrame) -> pl.DataFrame:
+        """LOB slope asymmetry using levels 1-3, 5s smoothing"""
+        bid_price_1 = self._to_feature_df(data, "bid_01_price")
+        ask_price_1 = self._to_feature_df(data, "ask_01_price")
+
+        bid_cum = self._to_feature_df(data, "bid_01_qty")
+        ask_cum = self._to_feature_df(data, "ask_01_qty")
+        for level in [2, 3]:
+            bid_cum = custom_add_matrix(bid_cum, self._to_feature_df(data, f"bid_{level:02d}_qty"))
+            ask_cum = custom_add_matrix(ask_cum, self._to_feature_df(data, f"ask_{level:02d}_qty"))
+
+        log_bid = custom_log(custom_add_scalar(bid_cum, 1.0))
+        log_ask = custom_log(custom_add_scalar(ask_cum, 1.0))
+        asymmetry = custom_subtract_matrix(log_bid, log_ask)
+        smoothed = rolling_mean(asymmetry, window=5)
+        zscore = rolling_zscore(smoothed, window=60)
+        clipped = custom_clip(zscore, 3.0)
+        return custom_divide_scalar(clipped, 3.0)
+
+    def compute_change_in_ob_skew_deep_10s(self, data: pl.DataFrame) -> pl.DataFrame:
+        """
+        Deep orderbook skew change (levels 4-5) over 10s.
+        NEW feature for this horizon - captures short-term deep liquidity shifts.
+        """
+        bid_04 = self._to_feature_df(data, "bid_04_qty")
+        bid_05 = self._to_feature_df(data, "bid_05_qty")
+        ask_04 = self._to_feature_df(data, "ask_04_qty")
+        ask_05 = self._to_feature_df(data, "ask_05_qty")
+
+        deep_bid = custom_add_matrix(bid_04, bid_05)
+        deep_ask = custom_add_matrix(ask_04, ask_05)
+        diff = custom_subtract_matrix(deep_bid, deep_ask)
+        total = custom_add_scalar(custom_add_matrix(deep_bid, deep_ask), 1e-10)
+        deep_skew = custom_divide_matrix(diff, total)
+
+        change = rolling_difference(deep_skew, lag=10)  # 10s lookback
+        ranked = rolling_rank(change, window=100)
+        centered = custom_subtract_scalar(ranked, 0.5)
+        scaled = custom_multiply_scalar(centered, 2.0)
+        return custom_clip(scaled, 1.0)
+
+    def compute_trades_vol_normalised_volume_1(self, data: pl.DataFrame) -> pl.DataFrame:
+        """Normalized buy-sell volume imbalance weighted by total volume"""
+        buy_vol = self._to_feature_df(data, "trades_buy_volume")
+        sell_vol = self._to_feature_df(data, "trades_sell_volume")
+        buy_vwap = self._to_feature_df(data, "trades_buy_vwap")
+        sell_vwap = self._to_feature_df(data, "trades_sell_vwap")
+        total_vol = self._to_feature_df(data, "trades_volume")
+
+        notional_buy = custom_multiply_matrix(buy_vol, buy_vwap)
+        notional_sell = custom_multiply_matrix(sell_vol, sell_vwap)
+        diff = custom_subtract_matrix(notional_buy, notional_sell)
+        total = custom_add_scalar(custom_add_matrix(notional_buy, notional_sell), 1e-20)
+        imbalance = custom_clip(custom_divide_matrix(diff, total), 1.0)
+
+        log_vol = custom_signed_log1p(total_vol)
+        power_vol = custom_signed_power(log_vol, 1.5)
+        vol_weight = custom_clip(power_vol, 1.0)
+        return custom_multiply_matrix(imbalance, vol_weight)
+
+    def compute_change_in_ob_skew_deep_5s(self, data: pl.DataFrame) -> pl.DataFrame:
+        """Deep orderbook skew change (levels 4-5) over 5s"""
+        bid_04 = self._to_feature_df(data, "bid_04_qty")
+        bid_05 = self._to_feature_df(data, "bid_05_qty")
+        ask_04 = self._to_feature_df(data, "ask_04_qty")
+        ask_05 = self._to_feature_df(data, "ask_05_qty")
+
+        deep_bid = custom_add_matrix(bid_04, bid_05)
+        deep_ask = custom_add_matrix(ask_04, ask_05)
+        diff = custom_subtract_matrix(deep_bid, deep_ask)
+        total = custom_add_scalar(custom_add_matrix(deep_bid, deep_ask), 1e-10)
+        deep_skew = custom_divide_matrix(diff, total)
+
+        change = rolling_difference(deep_skew, lag=5)
+        ranked = rolling_rank(change, window=100)
+        centered = custom_subtract_scalar(ranked, 0.5)
+        scaled = custom_multiply_scalar(centered, 2.0)
+        return custom_clip(scaled, 1.0)
+
+    def compute_change_in_ob_skew_deep_600s(self, data: pl.DataFrame) -> pl.DataFrame:
+        """Deep orderbook skew change (levels 4-5) over 600s"""
+        bid_04 = self._to_feature_df(data, "bid_04_qty")
+        bid_05 = self._to_feature_df(data, "bid_05_qty")
+        ask_04 = self._to_feature_df(data, "ask_04_qty")
+        ask_05 = self._to_feature_df(data, "ask_05_qty")
+
+        deep_bid = custom_add_matrix(bid_04, bid_05)
+        deep_ask = custom_add_matrix(ask_04, ask_05)
+        diff = custom_subtract_matrix(deep_bid, deep_ask)
+        total = custom_add_scalar(custom_add_matrix(deep_bid, deep_ask), 1e-10)
+        deep_skew = custom_divide_matrix(diff, total)
+
+        change = rolling_difference(deep_skew, lag=600)
+        ranked = rolling_rank(change, window=100)
+        centered = custom_subtract_scalar(ranked, 0.5)
+        scaled = custom_multiply_scalar(centered, 2.0)
+        return custom_clip(scaled, 1.0)
+
+    def compute_lagged_return_predictor_1s(self, data: pl.DataFrame) -> pl.DataFrame:
+        """Lagged 1s return, z-scored"""
+        mpp = self._to_feature_df(data, "mpp")
+        return_1s = rolling_pct_change(mpp, lag=1)
+        lagged = rolling_shift(return_1s, lag=1)
+        zscore = rolling_zscore(lagged, window=60)
+        scaled = custom_divide_scalar(zscore, 3.0)
+        return custom_clip(scaled, 1.0)
+
+
+# =============================================================================
+# SIGNAL PIPELINE
+# =============================================================================
+
+class SignalPipeline:
+    """Complete signal pipeline for Horizon 5."""
+
+    def __init__(self):
+        self.feature_computer = FeatureComputer()
+        self.horizon = 5
+        self.feature_names = FEATURE_NAMES
+
+    def aggregate_data(self, orderbook_df, trades_df, mark_price_df, window="1s"):
+        return aggregate_all(orderbook_df, trades_df, mark_price_df, window, num_levels=5)
+
+    def compute_features(self, aggregated_data: pl.DataFrame) -> Dict[str, pl.DataFrame]:
+        fc = self.feature_computer
+        return {
+            "orderbook_volume_skew_top1": fc.compute_orderbook_volume_skew_top1(aggregated_data),
+            "normalized_changed_in_ob_skew": fc.compute_normalized_changed_in_ob_skew(aggregated_data),
+            "lob_slope_regression_3lvl_5s": fc.compute_lob_slope_regression_3lvl_5s(aggregated_data),
+            "change_in_ob_skew_deep_10s": fc.compute_change_in_ob_skew_deep_10s(aggregated_data),
+            "trades_vol_normalised_volume_1": fc.compute_trades_vol_normalised_volume_1(aggregated_data),
+            "change_in_ob_skew_deep_5s": fc.compute_change_in_ob_skew_deep_5s(aggregated_data),
+            "change_in_ob_skew_deep_600s": fc.compute_change_in_ob_skew_deep_600s(aggregated_data),
+            "lagged_return_predictor_1s": fc.compute_lagged_return_predictor_1s(aggregated_data),
+        }
+
+    def build_feature_matrix(self, features: Dict[str, pl.DataFrame]) -> pl.DataFrame:
+        first_name = self.feature_names[0]
+        result = features[first_name].rename({"value": first_name})
+        for name in self.feature_names[1:]:
+            feat_df = features[name].rename({"value": name})
+            result = result.join(feat_df, on=["timestamp", "instrument"], how="left")
+        return result.sort(["timestamp", "instrument"])
+
+    def run(self, orderbook_df, trades_df, mark_price_df) -> Tuple[pl.DataFrame, None]:
+        aggregated = self.aggregate_data(orderbook_df, trades_df, mark_price_df)
+        features = self.compute_features(aggregated)
+        feature_matrix = self.build_feature_matrix(features)
+        return feature_matrix, None
+
+
+__all__ = ["FeatureComputer", "SignalPipeline", "FEATURE_NAMES"]

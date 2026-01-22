@@ -1,0 +1,3289 @@
+UNIFYING API INSTRUCTIONS - RUST SHM GRAPH ARCHITECTURE
+=========================================================
+
+# v1.5 2025-12-13: Non-blocking I/O requirement (Section 13.16)
+# v1.4 2025-12-11: Multi-exchange SHM naming and integration (Section 14)
+# v1.3 2025-12-07: Comprehensive latency optimization guide
+# v1.0 2025-12-07: Initial Rust version (adapted from Python instructions v1.4)
+#
+# This document provides instructions for writing Rust nodes that conform to the
+# unified API style of the sysls HFT system. All new Rust code MUST follow these
+# patterns to ensure consistency, correctness, and seamless integration with the
+# SHM multi-process graph.
+#
+# IMPORTANT: This document is the Rust equivalent of the Python
+# instructions/unifying_api_instructions.txt. The Python version is the source
+# of truth for BEHAVIOR. This document specifies the idiomatic Rust IMPLEMENTATION.
+
+---
+
+## 1. CORE PHILOSOPHY: SHM-BASED DATAFLOW GRAPH
+
+### 1.1 Architecture Overview
+
+The sysls system is a directed acyclic graph (DAG) where:
+- **Nodes** = Producers/Consumers connected via shared memory rings
+- **Edges** = SHM ring buffers (lock-free, zero-copy)
+- **Data Flow** = Exchange -> ETL -> Aggregators -> Models -> Strategies -> Execution
+
+```
+┌─────────────┐     ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
+│  Exchange   │ --> │  Data ETL   │ --> │ Aggregators │ --> │  Strategies │
+│  WebSocket  │     │   (Ring)    │     │   (Ring)    │     │             │
+└─────────────┘     └─────────────┘     └─────────────┘     └─────────────┘
+                           │                   │                    │
+                           v                   v                    v
+                    ┌─────────────────────────────────────────────────────┐
+                    │              TimescaleDB Persistence                │
+                    └─────────────────────────────────────────────────────┘
+```
+
+### 1.2 Why SHM Graph Architecture?
+
+1. **Multi-process isolation** - Crash in one node doesn't kill the system
+2. **Zero-copy data sharing** - Microsecond latency between nodes
+3. **Lock-free synchronization** - No mutex contention
+4. **Independent scaling** - Spin up multiple consumer processes
+5. **Language interoperability** - SHM can be read by any language (including Python)
+
+### 1.3 MANDATORY: Pattern A Internal Pull Architecture (CRITICAL)
+
+**FULL COHERENCE. FULL COMPLIANCE. FULL UNIFICATION.**
+
+**ALL streaming nodes MUST use Pattern A (Internal Pull) architecture. NO EXCEPTIONS.**
+- ALL streaming operators
+- ALL streaming aggregators
+- ALL streaming reducers
+- ALL streaming models that consume upstream SHMs
+- ALL strategy nodes
+
+**Pattern B (External Push) is FORBIDDEN and must NOT be used in ANY code.**
+
+**NOTE ON TESTING APIs:**
+For testing purposes, nodes MAY provide a `poll_with_data()` method that accepts data
+directly (bypassing SHM). However, this is ONLY for unit testing. Production code MUST
+use the Pattern A `poll()` method that pulls from upstream SHM internally.
+
+#### 1.3.1 Pattern A: Internal Pull (CORRECT - MANDATORY)
+
+Pattern A operators OWN their upstream consumers and PULL data internally:
+
+```rust
+use std::collections::HashMap;
+
+pub struct PatternAProducer {
+    /// Owns upstream consumer connections
+    upstream_consumers: HashMap<String, Box<dyn UpstreamConsumer>>,
+    // ... other fields
+}
+
+impl PatternAProducer {
+    /// Factory method: Producer OWNS upstream consumers.
+    ///
+    /// # Arguments
+    /// * `name` - Output SHM name for this producer
+    /// * `symbols` - List of symbols to process
+    /// * `upstream_pattern` - SHM naming pattern (e.g., "ohlc_{symbol}")
+    pub fn create(
+        name: &str,
+        symbols: &[String],
+        upstream_pattern: &str,
+        // ... other params
+    ) -> Result<Self, Error> {
+        let mut producer = Self::new(name)?;
+        producer.attach_to_upstreams(symbols, upstream_pattern)?;
+        Ok(producer)
+    }
+
+    /// Attach to all upstream SHMs during create().
+    fn attach_to_upstreams(
+        &mut self,
+        symbols: &[String],
+        upstream_pattern: &str,
+    ) -> Result<(), Error> {
+        for symbol in symbols {
+            let shm_name = upstream_pattern.replace("{symbol}", symbol);
+            let consumer = UpstreamConsumer::attach(&shm_name)?;
+            self.upstream_consumers.insert(symbol.clone(), Box::new(consumer));
+        }
+        Ok(())
+    }
+
+    /// Poll all upstreams and process new data.
+    ///
+    /// NO PARAMETERS - pulls from upstreams internally.
+    ///
+    /// # Arguments
+    /// * `only_poll_ready_symbols` - If true (default), skip symbols where
+    ///   upstream is_ready=false. This prevents processing warm-up data.
+    pub fn poll(&mut self, only_poll_ready_symbols: bool) {
+        for (symbol, consumer) in &mut self.upstream_consumers {
+            let result = consumer.get(symbol);
+
+            // Internal is_ready check
+            if only_poll_ready_symbols && !result.is_ready {
+                continue;
+            }
+
+            self.process(symbol, &result);
+        }
+    }
+}
+```
+
+**Pattern A Characteristics:**
+- Producer has `upstream_consumers` HashMap - OWNS upstream connections
+- `poll()` method takes only `only_poll_ready_symbols` - pulls from upstreams internally
+- `attach_to_upstreams()` method called during `create()`
+- Uses `upstream_pattern` parameter for upstream SHM naming
+- Internal `is_ready` check BEFORE processing (default behavior)
+
+#### 1.3.2 Pattern B: External Push (FORBIDDEN)
+
+```rust
+// ❌ FORBIDDEN - DO NOT USE THIS PATTERN
+pub struct PatternBProducer {
+    // NO upstream_consumers - caller pushes data
+}
+
+impl PatternBProducer {
+    // WRONG: external push via parameter
+    pub fn poll(&mut self, symbol: &str, input_view: &ViewDict) {
+        self.process(symbol, input_view);
+    }
+
+    // WRONG: caller pushes all views
+    pub fn poll_all(&mut self, views: &HashMap<String, ViewDict>, poll_ready: bool) {
+        for (symbol, view) in views {
+            if poll_ready && !view.is_ready {
+                continue;
+            }
+            self.process(symbol, view);
+        }
+    }
+}
+```
+
+**Pattern B Problems:**
+- Runner must manually get upstream data and pass it
+- No internal ownership of DAG connections
+- `is_ready` check done externally, not internally
+- No `upstream_pattern` - caller must know all details
+- Does NOT integrate properly with SHM DAG architecture
+
+**If you encounter Pattern B code, it MUST be migrated to Pattern A immediately.**
+
+#### 1.3.3 Internal is_ready Check (MANDATORY for Pattern A)
+
+All Pattern A operators MUST implement internal `is_ready` checking with the
+`only_poll_ready_symbols` parameter (default=true):
+
+```rust
+impl PatternAProducer {
+    /// Poll all upstreams and process new data.
+    ///
+    /// # Arguments
+    /// * `only_poll_ready_symbols` - If true (default), skip symbols where
+    ///   upstream is_ready=false. This prevents processing warm-up data.
+    pub fn poll(&mut self, only_poll_ready_symbols: bool) {
+        for (symbol, consumer) in &mut self.upstream_consumers {
+            let result = consumer.get(symbol);
+
+            // Internal is_ready check
+            if only_poll_ready_symbols && !result.is_ready {
+                continue;
+            }
+
+            self.process(symbol, &result);
+        }
+    }
+}
+```
+
+**Why Internal is_ready Check:**
+1. Prevents processing zeros/garbage from uninitialized SHM
+2. Cascades readiness through the DAG automatically
+3. Caller doesn't need to know about is_ready - it's handled internally
+4. Consistent behavior across all operators
+
+### 1.4 MANDATORY: State Persistence Requirement
+
+**ALL streaming operators with temporal state MUST implement state persistence.**
+
+**Which Operators Need State Persistence:**
+
+| Operator Type | State Persistence Required |
+|---------------|---------------------------|
+| Time-windowed aggregators (OHLC, VWAP, Flows, Moments) | **YES** |
+| Time-windowed operators (time_series_*, tumbling_time_filter) | **YES** |
+| Stateless operators (unary, binary, truncates) | NO (no state to persist) |
+| Reducers (TOB, Top-N) | Optional (typically cheap to recompute) |
+
+**State Persistence Requirements:**
+
+1. **Atomic Writes**: Use temp file + rename for crash safety
+2. **Version Checking**: State format must include version for compatibility
+3. **Config Validation**: Window size, capacity must match on restore
+4. **Background Save Thread**: Periodic saves to avoid data loss
+5. **Graceful Shutdown**: Save state on SIGTERM/SIGINT
+6. **is_ready Persistence**: `first_event_ts` and `is_ready` arrays MUST be saved
+
+---
+
+## 2. UNIFIED NODE STRUCTURE
+
+Every SHM node MUST follow the Producer/Consumer pattern with these standard APIs.
+
+### 2.1 Required Types Per Node
+
+```rust
+/// Every SHM node must provide:
+
+/// Creates SHM, writes data
+pub struct XxxProducer {
+    shm: Shmem,
+    header: *mut XxxHeader,
+    // ... array pointers
+}
+
+impl XxxProducer {
+    /// Factory method - creates SHM region
+    pub fn create(name: &str, capacity: u64, ...) -> Result<Self, Error>;
+}
+
+/// Attaches to SHM, reads data
+pub struct XxxConsumer {
+    shm: Shmem,
+    header: *const XxxHeader,
+    slot_id: i32,
+    // ... array views
+}
+
+impl XxxConsumer {
+    /// Factory method - attaches to existing SHM
+    pub fn attach(name: &str, slot_id: Option<i32>) -> Result<Self, Error>;
+}
+```
+
+### 2.2 Standard Rust File Header
+
+```rust
+//! SHM Node: [Node Name]
+//!
+//! v1.0 2025-XX-XX: Initial implementation - {Brief description}
+//!
+//! This module implements the [XxxProducer] and [XxxConsumer] for
+//! [description of data this node handles].
+
+#![deny(warnings)]
+#![deny(clippy::all)]
+
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering};
+```
+
+---
+
+## 3. SHM MEMORY LAYOUT STANDARD
+
+### 3.1 Header Structure (First 4096-8192 bytes)
+
+All SHM regions MUST start with:
+
+```rust
+/// SHM Header - MUST be #[repr(C)] for cross-language compatibility
+#[repr(C)]
+pub struct SharedXxxHeader {
+    // IDENTIFICATION (offset 0-16)
+    /// Unique identifier, e.g., b"ASTRTRDE"
+    pub magic: [u8; 8],
+    /// Always start at VERSION = 1
+    pub version: u32,
+    /// Optional type discriminant
+    pub type_id: u32,
+
+    // CONFIGURATION (offset 16-48)
+    /// Ring size (MUST be power-of-2)
+    pub capacity: u64,
+    /// capacity - 1 (for bitwise modulo)
+    pub mask: u64,
+    /// For multi-symbol: usually 64
+    pub max_symbols: u32,
+    /// Current symbol count
+    pub num_symbols: u32,
+    /// Total allocated bytes
+    pub total_shm_size: u64,
+
+    // PRODUCER STATE (offset 48-64)
+    /// Single-symbol: atomic cursor
+    pub producer_cursor: AtomicI64,
+    // OR for multi-symbol:
+    /// Offset to per-symbol cursors
+    pub producer_cursors_offset: u64,
+
+    // CONSUMER MANAGEMENT (offset 64-400)
+    /// Always 256
+    pub max_consumers: u32,
+    /// Number of registered consumers
+    pub active_consumers: u32,
+    /// Single-symbol consumer cursors
+    pub consumer_cursors: [AtomicI64; 256],
+    /// Registration flags
+    pub consumer_active: [AtomicU8; 256],
+
+    // ARRAY OFFSETS (offset 400+)
+    pub offset_field1: u64,
+    pub offset_field2: u64,
+    // ... one per data array
+
+    // DIAGNOSTICS (near end of header)
+    pub total_published: AtomicU64,
+    pub total_overruns: AtomicU64,
+    pub last_publish_ts: AtomicI64,
+}
+```
+
+### 3.2 Magic Bytes Convention
+
+Each node type MUST have unique 8-byte magic:
+
+```rust
+// Data ETL nodes
+pub const ASTER_TRADES: &[u8; 8] = b"ASTRTRDE";
+pub const ASTER_ORDERBOOK: &[u8; 8] = b"ASTROB\x00\x00";
+pub const BINANCE_TRADES: &[u8; 8] = b"BINTRDE\x00";
+
+// Execution feeds
+pub const POSITIONS_FEED: &[u8; 8] = b"EXPOS\x00\x00\x00";
+pub const ORDER_EVENTS: &[u8; 8] = b"EXOEVT\x00\x00";
+pub const FILL_EVENTS: &[u8; 8] = b"EXFILL\x00\x00";
+
+// Streaming aggregators
+pub const OHLC_AGGREGATOR: &[u8; 8] = b"OHLCMS02";
+pub const TOB_AGGREGATOR: &[u8; 8] = b"TOBMS001";
+pub const PREDICTIONS_RING: &[u8; 8] = b"PREDRING";
+```
+
+### 3.3 Memory Alignment
+
+ALL offsets and sizes MUST be aligned:
+
+```rust
+/// Align to 64-byte cache line boundary.
+#[inline(always)]
+pub const fn align_to_64(value: u64) -> u64 {
+    (value + 63) & !63
+}
+
+/// Align to 4KB page boundary for total SHM size.
+#[inline(always)]
+pub const fn align_to_page(value: u64) -> u64 {
+    (value + 4095) & !4095
+}
+```
+
+### 3.4 Capacity MUST Be Power-of-2
+
+```rust
+/// Round up to nearest power of 2.
+#[inline(always)]
+pub const fn ceil_pow2(x: u64) -> u64 {
+    if x <= 1 {
+        return 1;
+    }
+    let mut x = x - 1;
+    x |= x >> 1;
+    x |= x >> 2;
+    x |= x >> 4;
+    x |= x >> 8;
+    x |= x >> 16;
+    x |= x >> 32;
+    x + 1
+}
+
+// Validation in create():
+impl XxxProducer {
+    pub fn create(name: &str, capacity: u64) -> Result<Self, Error> {
+        if !capacity.is_power_of_two() {
+            return Err(Error::InvalidCapacity(capacity));
+        }
+        // ...
+    }
+}
+```
+
+---
+
+## 4. FIELD REGISTRY STANDARD
+
+### 4.1 Purpose
+
+Every SHM node MUST expose a field registry that describes its output arrays. This enables:
+1. **Generic operators** - Aggregators/operators can connect to any upstream without hardcoded imports
+2. **Self-describing data** - Consumers can discover available fields at runtime
+3. **Type safety** - Field dtypes are explicit, preventing casting errors
+
+### 4.2 Required Module-Level Exports
+
+Every SHM module MUST define these at module level:
+
+```rust
+use lazy_static::lazy_static;
+use std::collections::HashMap;
+
+/// Magic bytes - unique identifier for this SHM type
+pub const MAGIC_BYTES: &[u8; 8] = b"MYSHM001";
+
+/// Field information
+#[derive(Debug, Clone)]
+pub struct FieldInfo {
+    /// Array index in memory layout (0-indexed)
+    pub position: usize,
+    /// Data type: "float64", "int64", "uint64", "uint8"
+    pub dtype: &'static str,
+    /// Optional: Number of FIFO arrays before output arrays
+    pub fifo_skip: Option<usize>,
+    /// Optional: "2d" for 2D arrays
+    pub shape: Option<&'static str>,
+    /// Optional: Human-readable description
+    pub note: Option<&'static str>,
+}
+
+lazy_static! {
+    /// Field registry - maps field names to position and dtypes
+    pub static ref FIELD_REGISTRY: HashMap<&'static str, FieldInfo> = {
+        let mut m = HashMap::new();
+        m.insert("price", FieldInfo {
+            position: 0,
+            dtype: "float64",
+            fifo_skip: None,
+            shape: None,
+            note: None,
+        });
+        m.insert("quantity", FieldInfo {
+            position: 1,
+            dtype: "float64",
+            fifo_skip: None,
+            shape: None,
+            note: None,
+        });
+        m.insert("event_ts", FieldInfo {
+            position: 2,
+            dtype: "int64",
+            fifo_skip: None,
+            shape: None,
+            note: None,
+        });
+        m.insert("sys_ts", FieldInfo {
+            position: 3,
+            dtype: "int64",
+            fifo_skip: None,
+            shape: None,
+            note: None,
+        });
+        m.insert("seq", FieldInfo {
+            position: 4,
+            dtype: "uint64",
+            fifo_skip: None,
+            shape: None,
+            note: None,
+        });
+        m
+    };
+}
+
+/// Return the field registry for this SHM type.
+pub fn get_field_registry() -> &'static HashMap<&'static str, FieldInfo> {
+    &FIELD_REGISTRY
+}
+
+/// Return the magic bytes for this SHM type.
+pub fn get_magic_bytes() -> &'static [u8; 8] {
+    MAGIC_BYTES
+}
+```
+
+### 4.3 Field Registry Structure
+
+Each field entry MUST contain:
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `position` | usize | Array index in memory layout (0-indexed) |
+| `dtype` | &'static str | Data type: "float64", "int64", "uint64", "uint8" |
+
+**Optional fields:**
+
+| Key | Type | Description |
+|-----|------|-------------|
+| `fifo_skip` | Option<usize> | Number of FIFO arrays before output arrays |
+| `shape` | Option<&'static str> | "2d" for 2D arrays |
+| `note` | Option<&'static str> | Human-readable description |
+
+### 4.4 Standard Field Names
+
+Use these standard names for common fields:
+
+| Field Purpose | Standard Name | dtype |
+|---------------|---------------|-------|
+| Prices | `price`, `bid_price`, `ask_price`, `open`, `high`, `low`, `close` | float64 |
+| Quantities | `quantity`, `bid_qty`, `ask_qty`, `volume` | float64 |
+| Timestamps | `event_ts`, `trade_ts`, `sys_ts` | int64 |
+| Sequences | `seq` | uint64 |
+| Counts | `count`, `tick_count` | float64 or uint64 |
+| Computed | `mean`, `std`, `skew`, `kurtosis`, `vwap`, `spread`, `mid_price` | float64 |
+| Capacity | `cap_trunc` | uint8 (1=truncated, 0=not truncated) |
+| Readiness | `is_ready` | bool (True when node data is complete) |
+
+**IMPORTANT - seq_view Requirement for TTF Compatibility:**
+
+All SHM consumers that produce array views MUST include `seq` in their output.
+The TumblingTimeFilter requires `seq` to properly iterate over ring buffer data.
+
+### 4.5 Real-World Examples
+
+**1. VWAP Aggregator:**
+```rust
+lazy_static! {
+    pub static ref FIELD_REGISTRY: HashMap<&'static str, FieldInfo> = {
+        let mut m = HashMap::new();
+        m.insert("vwap", FieldInfo { position: 0, dtype: "float64", ..Default::default() });
+        m.insert("sum_volume", FieldInfo { position: 1, dtype: "float64", ..Default::default() });
+        m.insert("sum_dollar_volume", FieldInfo { position: 2, dtype: "float64", ..Default::default() });
+        m.insert("event_ts", FieldInfo { position: 3, dtype: "int64", ..Default::default() });
+        m.insert("trade_ts", FieldInfo { position: 4, dtype: "int64", ..Default::default() });
+        m.insert("sys_ts", FieldInfo { position: 5, dtype: "int64", ..Default::default() });
+        m.insert("seq", FieldInfo { position: 6, dtype: "uint64", ..Default::default() });
+        m.insert("cap_trunc", FieldInfo { position: 7, dtype: "uint8", ..Default::default() });
+        m
+    };
+}
+```
+
+**2. TOB Reducer:**
+```rust
+lazy_static! {
+    pub static ref FIELD_REGISTRY: HashMap<&'static str, FieldInfo> = {
+        let mut m = HashMap::new();
+        m.insert("mid_price", FieldInfo { position: 0, dtype: "float64", ..Default::default() });
+        m.insert("spread", FieldInfo { position: 1, dtype: "float64", ..Default::default() });
+        m.insert("microprice", FieldInfo { position: 2, dtype: "float64", ..Default::default() });
+        m.insert("obiv", FieldInfo { position: 3, dtype: "float64", ..Default::default() });
+        m.insert("obidv", FieldInfo { position: 4, dtype: "float64", ..Default::default() });
+        m.insert("bid_price", FieldInfo { position: 5, dtype: "float64", ..Default::default() });
+        m.insert("bid_qty", FieldInfo { position: 6, dtype: "float64", ..Default::default() });
+        m.insert("ask_price", FieldInfo { position: 7, dtype: "float64", ..Default::default() });
+        m.insert("ask_qty", FieldInfo { position: 8, dtype: "float64", ..Default::default() });
+        m.insert("event_ts", FieldInfo { position: 9, dtype: "int64", ..Default::default() });
+        m.insert("trade_ts", FieldInfo { position: 10, dtype: "int64", ..Default::default() });
+        m.insert("sys_ts", FieldInfo { position: 11, dtype: "int64", ..Default::default() });
+        m.insert("seq", FieldInfo { position: 12, dtype: "uint64", ..Default::default() });
+        m.insert("cap_trunc", FieldInfo { position: 13, dtype: "uint8", ..Default::default() });
+        m
+    };
+}
+```
+
+### 4.6 Runtime Field Discovery
+
+Operators discover fields by:
+1. Attaching to upstream SHM
+2. Reading magic bytes from header
+3. Looking up module in centralized registry
+4. Getting the field registry from that module
+5. Looking up the requested field
+
+```rust
+use std::collections::HashMap;
+
+lazy_static! {
+    /// Maps magic bytes to module registry getter function
+    pub static ref MAGIC_TO_REGISTRY: HashMap<[u8; 8], fn() -> &'static HashMap<&'static str, FieldInfo>> = {
+        let mut m = HashMap::new();
+        m.insert(*b"VWAPMS01", vwap::get_field_registry as fn() -> _);
+        m.insert(*b"TOBMS001", tob::get_field_registry as fn() -> _);
+        // ... add more
+        m
+    };
+}
+
+/// Get field position and dtype from any SHM.
+pub fn get_field_info(shm_name: &str, field_name: &str) -> Result<&'static FieldInfo, Error> {
+    let shm = Shmem::open(shm_name)?;
+    let magic: [u8; 8] = shm.as_slice()[0..8].try_into()?;
+
+    let get_registry = MAGIC_TO_REGISTRY
+        .get(&magic)
+        .ok_or(Error::UnknownMagic(magic))?;
+
+    let registry = get_registry();
+    registry.get(field_name).ok_or(Error::UnknownField(field_name.to_string()))
+}
+```
+
+### 4.7 Adding New SHM Types (MANDATORY Registration)
+
+**ALL nodes MUST register in the magic byte registry. There are NO EXCEPTIONS.**
+
+When creating a new SHM node:
+
+1. Choose unique 8-byte magic (check existing magic bytes)
+2. Define FIELD_REGISTRY with all output arrays
+3. Export `get_field_registry()` and `get_magic_bytes()` functions
+4. **MANDATORY: Add entry to `MAGIC_TO_REGISTRY`**
+5. **MANDATORY: Add entry to `MAGIC_TO_CONSUMER`**
+
+### 4.8 is_ready Field (MANDATORY)
+
+**REQUIREMENT**: All SHM consumer `get(symbol)` methods MUST include `is_ready` in their output.
+
+#### 4.8.1 Purpose
+
+The `is_ready` boolean indicates when a node's published data is **complete and reliable** for
+downstream consumption. This prevents strategies from acting on incomplete/warm-up data.
+
+```rust
+/// Consumer result structure
+pub struct ConsumerResult<'a> {
+    pub first_seq: u64,
+    pub next_seq: u64,
+    pub overrun: bool,
+    pub view_start_index: usize,
+    pub view_end_index: usize,
+    /// MANDATORY: True when node data is complete
+    pub is_ready: bool,
+    // ... field slices
+    pub prices: &'a [f64],
+    pub quantities: &'a [f64],
+}
+
+// Strategy checks all upstream nodes are ready before trading
+impl Strategy {
+    fn can_trade(&mut self) -> bool {
+        let ohlc_data = self.ohlc_consumer.get("BTCUSDT");
+        let vwap_data = self.vwap_consumer.get("BTCUSDT");
+        let tob_data = self.tob_consumer.get("BTCUSDT");
+
+        // Only trade when ALL data sources are ready
+        ohlc_data.is_ready && vwap_data.is_ready && tob_data.is_ready
+    }
+}
+```
+
+#### 4.8.2 Semantics by Node Type
+
+| Node Type | `is_ready` = True When |
+|-----------|------------------------|
+| **Stateless nodes** (ETL, reducers) | First valid data published (`prod_cursor >= 0`) |
+| **Time-windowed aggregators** (OHLC, VWAP, Flows, Moments) | `current_ts - first_event_ts >= window_ms` |
+| **Operators** (tumbling_time_filter) | Depends on operator semantics |
+
+#### 4.8.3 Key Properties
+
+1. **Per-symbol**: Each symbol has its own `is_ready` state
+2. **Monotonic**: Once `true`, NEVER goes back to `false`
+3. **Sparse data OK**: Only elapsed time matters, not data density
+
+#### 4.8.4 Implementation Pattern for Time-Windowed Nodes
+
+```rust
+pub struct WindowedAggregator {
+    /// First event timestamp per symbol (-1 = no data yet)
+    first_event_ts: Vec<i64>,
+    /// Boolean flag per symbol (monotonic)
+    is_ready: Vec<bool>,
+    /// Window size in milliseconds
+    window_ms: i64,
+}
+
+impl WindowedAggregator {
+    /// Check and update is_ready for a symbol. Called during publish/poll.
+    #[inline(always)]
+    fn update_readiness(&mut self, sym_idx: usize, current_ts: i64) {
+        // Already ready - nothing to do (monotonic)
+        if self.is_ready[sym_idx] {
+            return;
+        }
+
+        // No data yet - nothing to check
+        if self.first_event_ts[sym_idx] < 0 {
+            return;
+        }
+
+        // Check if window_ms has elapsed since first event
+        if current_ts - self.first_event_ts[sym_idx] >= self.window_ms {
+            self.is_ready[sym_idx] = true; // Now ready, forever
+        }
+    }
+
+    pub fn get(&self, symbol: &str) -> ConsumerResult {
+        let sym_idx = self.get_symbol_index(symbol);
+        // ... existing get logic ...
+
+        ConsumerResult {
+            // ... existing fields ...
+            is_ready: self.is_ready[sym_idx],
+        }
+    }
+}
+```
+
+#### 4.8.5 Implementation Pattern for Stateless Nodes
+
+```rust
+impl StatelessConsumer {
+    pub fn get(&self, symbol: &str) -> ConsumerResult {
+        let sym_idx = self.get_symbol_index(symbol);
+        let prod_cursor = unsafe {
+            (*self.header).producer_cursors[sym_idx].load(Ordering::Acquire)
+        };
+
+        // ... existing get logic ...
+
+        ConsumerResult {
+            // ... existing fields ...
+            is_ready: prod_cursor >= 0, // Ready once any data exists
+        }
+    }
+}
+```
+
+### 4.9 Operator Parameter Naming Conventions (MANDATORY)
+
+ALL streaming operators MUST follow these naming conventions.
+
+#### 4.9.1 Parameter Names: result_key (NOT result_name)
+
+**MANDATORY**: All operators MUST use `result_key` as the parameter name for specifying
+the output field name.
+
+```rust
+// ✅ CORRECT
+let producer = UnaryArithmeticProducer::create(
+    "abs_price",
+    &["BTCUSDT".to_string()],
+    "tob_{symbol}",
+    "bid_price",      // input_key
+    Operation::Abs,
+    "abs_bid_price",  // result_key - CORRECT
+)?;
+
+// ❌ WRONG
+// result_name="scaled_price"  // WRONG: Should be result_key
+```
+
+#### 4.9.2 Input Keys: NO _view Suffix
+
+**MANDATORY**: All input key parameters (`input_key`, `left_key`, `right_key`) MUST be
+specified WITHOUT the `_view` suffix.
+
+```rust
+// ✅ CORRECT
+let producer = UnaryArithmeticProducer::create(
+    // ...
+    "bid_price",    // input_key - no _view suffix
+    "abs_bid",      // result_key
+)?;
+
+let producer = BinaryArithmeticProducer::create(
+    // ...
+    "bid_price",    // left_key - no _view suffix
+    "ask_price",    // right_key - no _view suffix
+    "spread",       // result_key
+)?;
+
+// ❌ WRONG
+// input_key: "bid_price_view"  // WRONG: _view suffix not allowed
+```
+
+#### 4.9.3 Parameter Naming Summary
+
+| Parameter | Purpose | Example Value |
+|-----------|---------|---------------|
+| `input_key` | Single input field (no _view) | `"bid_price"` |
+| `left_key` | Left operand for binary ops (no _view) | `"bid_price"` |
+| `right_key` | Right operand for binary ops (no _view) | `"ask_price"` |
+| `result_key` | Output field name (NOT result_name) | `"spread"` |
+| `timestamp_key` | Timestamp field (no _view) | `"event_ts"` |
+| `value_field` | Generic value field (no _view) | `"price"` |
+
+### 4.10 poll_ready_symbols Parameter (MANDATORY)
+
+**REQUIREMENT**: All nodes with `poll_all()` methods MUST include the `poll_ready_symbols`
+parameter with default value `true`.
+
+#### 4.10.1 Purpose
+
+The `poll_ready_symbols` parameter controls whether `poll_all()` skips symbols where the
+upstream `is_ready` field is `false`.
+
+#### 4.10.2 Cascading Readiness
+
+```
+Data Flow:
+  Exchange → data_etl (is_ready=true when prod_cursor>=0)
+           → Aggregators (is_ready=true after window_ms elapsed)
+           → TTF (skips if upstream is_ready=false; sets own is_ready after window)
+           → Persist (skips symbols if upstream is_ready=false)
+```
+
+#### 4.10.3 Implementation Pattern
+
+```rust
+impl Producer {
+    /// Process all symbols at once.
+    ///
+    /// # Arguments
+    /// * `views` - Map of symbol -> view
+    /// * `poll_ready_symbols` - If true (default), skip symbols where is_ready=false
+    pub fn poll_all(
+        &mut self,
+        views: &HashMap<String, ViewDict>,
+        poll_ready_symbols: bool,
+    ) {
+        for (symbol, view) in views {
+            if !self.symbol_to_idx.contains_key(symbol) {
+                panic!("unknown symbol: {}", symbol);
+            }
+
+            // Skip unready symbols if poll_ready_symbols=true
+            if poll_ready_symbols && !view.is_ready {
+                continue;
+            }
+
+            self.poll_internal(self.symbol_to_idx[symbol], view);
+        }
+    }
+}
+```
+
+---
+
+## 5. PRODUCER API STANDARD
+
+### 5.1 Factory Method: create()
+
+```rust
+impl XxxProducer {
+    /// Create a new SHM region and return a Producer.
+    ///
+    /// # Arguments
+    /// * `name` - SHM region name (e.g., "aster_trades_BTCUSDT")
+    /// * `capacity` - Ring buffer size (must be power-of-2)
+    ///
+    /// # Returns
+    /// XxxProducer instance with initialized SHM
+    ///
+    /// # Errors
+    /// * `InvalidCapacity` - If capacity is not power-of-2
+    /// * `ShmExists` - If SHM region already exists
+    pub fn create(name: &str, capacity: u64) -> Result<Self, Error> {
+        // 1. Validate capacity is power-of-2
+        if !capacity.is_power_of_two() {
+            return Err(Error::InvalidCapacity(capacity));
+        }
+
+        // 2. Calculate total SHM size
+        let total_size = Self::calculate_size(capacity);
+
+        // 3. Create SharedMemory region
+        let shm = ShmemConf::new()
+            .os_id(name)
+            .size(total_size)
+            .create()?;
+
+        // 4. Initialize header (magic, version, offsets)
+        // 5. Initialize arrays to default values
+        // 6. Return producer with pointers set up
+        Ok(Self { /* ... */ })
+    }
+}
+```
+
+### 5.2 Symbol Registration (Multi-symbol nodes)
+
+```rust
+impl XxxProducer {
+    /// Register a new symbol and return its index.
+    ///
+    /// # Arguments
+    /// * `symbol` - Symbol name (e.g., "BTCUSDT")
+    ///
+    /// # Returns
+    /// Symbol index (0-based)
+    ///
+    /// # Errors
+    /// * `SymbolExists` - If symbol already registered
+    /// * `TooManySymbols` - If max symbols exceeded
+    pub fn add_symbol(&mut self, symbol: &str) -> Result<usize, Error> {
+        // Thread-safe symbol registration
+        // Initialize per-symbol cursor to -1
+    }
+}
+```
+
+### 5.3 Publish Method
+
+```rust
+impl XxxProducer {
+    /// Publish a new event to the ring buffer.
+    ///
+    /// # Arguments
+    /// * `symbol` - Target symbol
+    /// * `price`, `qty`, ... - Field values
+    ///
+    /// # Returns
+    /// Sequence number of published event
+    #[inline(always)]
+    pub fn publish(&self, symbol: &str, price: f64, qty: f64, /* ... */) -> u64 {
+        let sym_idx = self.get_symbol_index(symbol);
+
+        unsafe {
+            // Atomic increment to claim slot
+            let next_seq = (*self.header)
+                .producer_cursors[sym_idx]
+                .fetch_add(1, Ordering::AcqRel) + 1;
+
+            // Compute ring slot
+            let slot = (sym_idx * self.capacity) + ((next_seq as usize) & self.mask);
+
+            // Write to arrays (order doesn't matter, single producer)
+            *self.prices.add(slot) = price;
+            *self.quantities.add(slot) = qty;
+            // ...
+
+            // Update diagnostics
+            (*self.header).total_published.fetch_add(1, Ordering::Relaxed);
+            (*self.header).last_publish_ts.store(realtime_ms(), Ordering::Relaxed);
+
+            next_seq as u64
+        }
+    }
+}
+```
+
+### 5.4 Batch Publish Method
+
+```rust
+impl XxxProducer {
+    /// Publish events to multiple symbols in a single call.
+    ///
+    /// More efficient than calling publish() in a loop.
+    pub fn publish_all(&self, data: &HashMap<String, FieldValues>) -> HashMap<String, u64> {
+        let mut result = HashMap::new();
+
+        for (symbol, fields) in data {
+            let sym_idx = self.get_symbol_index(symbol);
+
+            unsafe {
+                // Atomic increment to claim slot
+                let next_seq = (*self.header)
+                    .producer_cursors[sym_idx]
+                    .fetch_add(1, Ordering::AcqRel) + 1;
+
+                // Compute ring slot
+                let slot = (sym_idx * self.capacity) + ((next_seq as usize) & self.mask);
+
+                // Write all fields
+                *self.prices.add(slot) = fields.price;
+                *self.quantities.add(slot) = fields.qty;
+                // ...
+
+                result.insert(symbol.clone(), next_seq as u64);
+            }
+        }
+
+        unsafe {
+            (*self.header).total_published.fetch_add(data.len() as u64, Ordering::Relaxed);
+            (*self.header).last_publish_ts.store(realtime_ms(), Ordering::Relaxed);
+        }
+
+        result
+    }
+
+    /// Ultra-fast batch publish using pre-resolved symbol indices.
+    ///
+    /// No string lookups, contiguous memory access.
+    #[inline(always)]
+    pub fn publish_all_by_idx(
+        &self,
+        sym_indices: &[usize],
+        prices: &[f64],
+        quantities: &[f64],
+        // ...
+    ) {
+        debug_assert_eq!(sym_indices.len(), prices.len());
+        debug_assert_eq!(sym_indices.len(), quantities.len());
+
+        for i in 0..sym_indices.len() {
+            let sym_idx = sym_indices[i];
+
+            unsafe {
+                let next_seq = (*self.header)
+                    .producer_cursors[sym_idx]
+                    .fetch_add(1, Ordering::AcqRel) + 1;
+
+                let slot = (sym_idx * self.capacity) + ((next_seq as usize) & self.mask);
+
+                *self.prices.add(slot) = prices[i];
+                *self.quantities.add(slot) = quantities[i];
+            }
+        }
+    }
+}
+```
+
+### 5.5 Cleanup
+
+```rust
+impl Drop for XxxProducer {
+    fn drop(&mut self) {
+        // Clear all pointers to prevent use-after-free
+        self.header = std::ptr::null_mut();
+        self.prices = std::ptr::null_mut();
+        self.quantities = std::ptr::null_mut();
+        // ...
+
+        // Shmem drop handles close/unlink if owner
+    }
+}
+```
+
+---
+
+## 6. CONSUMER API STANDARD
+
+### 6.1 Factory Method: attach()
+
+```rust
+impl XxxConsumer {
+    /// Attach to an existing SHM region.
+    ///
+    /// # Arguments
+    /// * `name` - SHM region name
+    /// * `slot_id` - Consumer slot (0-255), None for auto-assign
+    ///
+    /// # Returns
+    /// XxxConsumer instance attached to SHM
+    ///
+    /// # Errors
+    /// * `ShmNotFound` - If SHM region doesn't exist
+    /// * `InvalidMagic` - If magic bytes don't match
+    pub fn attach(name: &str, slot_id: Option<i32>) -> Result<Self, Error> {
+        // 1. Open existing SharedMemory
+        let shm = Shmem::open(name)?;
+
+        // 2. Validate magic bytes
+        let magic: [u8; 8] = shm.as_slice()[0..8].try_into()?;
+        if magic != *MAGIC_BYTES {
+            return Err(Error::InvalidMagic(magic));
+        }
+
+        // 3. Set up array pointers
+        // 4. Register consumer slot
+        // 5. Initialize cursor to -1 (see all retained data)
+        Ok(Self { /* ... */ })
+    }
+}
+```
+
+### 6.2 Get Method (Primary Interface)
+
+```rust
+/// Result of a consumer get() call
+pub struct ConsumerResult<'a> {
+    /// Earliest sequence in view
+    pub first_seq: u64,
+    /// Next sequence to be published
+    pub next_seq: u64,
+    /// True if consumer lost data
+    pub overrun: bool,
+    /// Ring index for first_seq
+    pub view_start_index: usize,
+    /// Ring index for next_seq
+    pub view_end_index: usize,
+    /// True if node data is complete
+    pub is_ready: bool,
+    /// Full capacity slice views
+    pub prices: &'a [f64],
+    pub quantities: &'a [f64],
+    // ... one per field
+}
+
+impl XxxConsumer {
+    /// Get new events since last call, advance cursor.
+    pub fn get(&mut self, symbol: &str) -> ConsumerResult {
+        let sym_idx = self.get_symbol_index(symbol);
+
+        unsafe {
+            // Load producer cursor (atomic)
+            let prod_cursor = (*self.header)
+                .producer_cursors[sym_idx]
+                .load(Ordering::Acquire);
+
+            // Load my cursor
+            let my_cursor = self.my_cursors[sym_idx];
+
+            // Compute earliest retained sequence
+            let earliest_retained = compute_earliest_retained(prod_cursor, self.capacity);
+
+            // Check for overrun
+            let overrun = (my_cursor + 1) < earliest_retained as i64;
+
+            // Compute first_seq
+            let first_seq = if overrun {
+                earliest_retained
+            } else if my_cursor < 0 {
+                earliest_retained // First call
+            } else {
+                (my_cursor + 1) as u64
+            };
+
+            // Advance cursor
+            self.my_cursors[sym_idx] = prod_cursor;
+
+            ConsumerResult {
+                first_seq,
+                next_seq: (prod_cursor + 1) as u64,
+                overrun,
+                view_start_index: (first_seq as usize) & self.mask,
+                view_end_index: ((prod_cursor + 1) as usize) & self.mask,
+                is_ready: prod_cursor >= 0,
+                prices: self.make_slice(self.prices, sym_idx),
+                quantities: self.make_slice(self.quantities, sym_idx),
+            }
+        }
+    }
+}
+```
+
+### 6.3 Peek Method (No Cursor Advance)
+
+```rust
+impl XxxConsumer {
+    /// View new events WITHOUT advancing cursor.
+    pub fn peek(&self, symbol: &str) -> ConsumerResult {
+        // Same as get() but don't update my_cursors
+    }
+}
+```
+
+### 6.4 Get Valid Last (Scalar Values)
+
+```rust
+/// Result of get_valid_last() - scalar values, not views
+pub struct LastValueResult {
+    /// True if value changed since last call
+    pub new: bool,
+    /// Latest price
+    pub price: f64,
+    /// Latest quantity
+    pub quantity: f64,
+    /// Sequence number
+    pub seq: u64,
+}
+
+impl XxxConsumer {
+    /// Get the latest single value if changed since last call.
+    pub fn get_valid_last(&mut self, symbol: &str) -> LastValueResult {
+        let sym_idx = self.get_symbol_index(symbol);
+
+        unsafe {
+            let prod_cursor = (*self.header)
+                .producer_cursors[sym_idx]
+                .load(Ordering::Acquire);
+
+            let last_cursor = self.valid_last_cursors.get(symbol).copied().unwrap_or(-1);
+            let is_new = prod_cursor > last_cursor;
+
+            if is_new {
+                self.valid_last_cursors.insert(symbol.to_string(), prod_cursor);
+            }
+
+            if prod_cursor >= 0 {
+                let slot = (sym_idx * self.capacity) + ((prod_cursor as usize) & self.mask);
+                LastValueResult {
+                    new: is_new,
+                    price: *self.prices.add(slot),
+                    quantity: *self.quantities.add(slot),
+                    seq: prod_cursor as u64,
+                }
+            } else {
+                LastValueResult {
+                    new: false,
+                    price: 0.0,
+                    quantity: 0.0,
+                    seq: 0,
+                }
+            }
+        }
+    }
+}
+```
+
+### 6.5 Readiness Convenience Methods
+
+```rust
+impl XxxConsumer {
+    /// Check if a specific symbol has data available (is ready).
+    pub fn is_symbol_ready(&self, symbol: &str) -> bool {
+        let sym_idx = self.symbol_to_idx[symbol];
+        unsafe {
+            let prod_cursor = (*self.header)
+                .producer_cursors[sym_idx]
+                .load(Ordering::Acquire);
+            prod_cursor >= 0
+        }
+    }
+
+    /// Check if ALL symbols have data available.
+    pub fn all_symbols_ready(&self) -> bool {
+        for i in 0..self.num_symbols {
+            unsafe {
+                let prod_cursor = (*self.header)
+                    .producer_cursors[i]
+                    .load(Ordering::Acquire);
+                if prod_cursor < 0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+```
+
+---
+
+## 7. ATOMIC OPERATIONS
+
+### 7.1 Rust Atomic Types
+
+```rust
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering};
+
+// Atomic operations in SHM
+impl Producer {
+    #[inline(always)]
+    fn publish(&self) {
+        unsafe {
+            // Atomic load
+            let cursor = (*self.header).producer_cursor.load(Ordering::Acquire);
+
+            // Atomic store
+            (*self.header).last_publish_ts.store(now, Ordering::Release);
+
+            // Atomic fetch-add
+            let next = (*self.header).producer_cursor.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+```
+
+### 7.2 Memory Ordering Guidelines
+
+| Ordering | Use Case |
+|----------|----------|
+| `Ordering::Relaxed` | Statistics, counters (no synchronization needed) |
+| `Ordering::Acquire` | Reading cursors that guard data |
+| `Ordering::Release` | Publishing data (making writes visible) |
+| `Ordering::AcqRel` | Read-modify-write on cursors |
+| `Ordering::SeqCst` | Avoid unless absolutely necessary (expensive) |
+
+### 7.3 Real-time Clock
+
+```rust
+use std::time::{SystemTime, UNIX_EPOCH, Instant};
+
+/// Get current time in milliseconds since epoch (REALTIME).
+#[inline(always)]
+pub fn realtime_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time went backwards")
+        .as_millis() as i64
+}
+
+/// Get monotonic time for latency measurement only.
+#[inline(always)]
+pub fn monotonic_ms() -> i64 {
+    // Note: Instant::now() is monotonic but not epoch-based
+    // Use for latency measurement, NOT for stored timestamps
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = START.get_or_init(Instant::now);
+    start.elapsed().as_millis() as i64
+}
+```
+
+### 7.4 TIME DOMAIN STANDARDIZATION (MANDATORY)
+
+**ALL timestamps stored in SHM or used for cross-system correlation MUST use REALTIME.**
+
+#### 7.4.1 Two Time Domains
+
+| Clock | Function | Value Range | Use Case |
+|-------|----------|-------------|----------|
+| REALTIME | `realtime_ms()` | ~1.7 trillion ms (epoch) | **Stored timestamps, cross-system correlation** |
+| MONOTONIC | `monotonic_ms()` | ~process uptime ms | Inline latency measurement only |
+
+**CRITICAL**: These clocks return VASTLY different values:
+- REALTIME: ~1,765,000,000,000 ms (milliseconds since 1970)
+- MONOTONIC: ~100,000 ms (milliseconds since process start)
+
+Mixing these in comparisons causes catastrophic bugs.
+
+#### 7.4.2 Mandatory Rules
+
+| Rule | Description |
+|------|-------------|
+| **Rule 1** | ALL `sys_ts` fields MUST use `realtime_ms()` |
+| **Rule 2** | ALL `event_ts`, `trade_ts` fields use REALTIME (from exchange, epoch-based) |
+| **Rule 3** | ALL staleness/timeout comparisons MUST compare same time domain |
+| **Rule 4** | Field naming: Use `sys_ts` (NOT `sys_ts_ms` - the suffix is redundant) |
+| **Rule 5** | MONOTONIC is ONLY for inline latency calculations (never stored) |
+
+#### 7.4.3 Correct Patterns
+
+```rust
+// ✅ CORRECT: Stored timestamps use REALTIME
+fn publish(&self) {
+    unsafe {
+        *self.sys_ts.add(slot) = realtime_ms();  // REALTIME for stored field
+        (*self.header).last_publish_ts.store(realtime_ms(), Ordering::Relaxed);
+    }
+}
+
+// ✅ CORRECT: Staleness check using consistent time domain
+fn check_staleness(&self, book_ts: i64) {
+    let now_ms = realtime_ms();  // Same domain as book_ts
+    let age = now_ms - book_ts;
+    if age > STALENESS_THRESHOLD_MS {
+        // Data is stale
+    }
+}
+
+// ✅ CORRECT: Inline latency measurement (monotonic OK, not stored)
+fn measure_latency(&self) {
+    let start = Instant::now();
+    // ... do work ...
+    let elapsed = start.elapsed();  // Not stored, just logged
+}
+```
+
+#### 7.4.4 Forbidden Patterns
+
+```rust
+// ❌ WRONG: Mixing time domains in comparison
+fn poll(&mut self, now_ms: Option<i64>) {
+    let now_ms = now_ms.unwrap_or_else(|| monotonic_ms());  // WRONG if comparing to realtime
+    if now_ms - self.book_ts > THRESHOLD {  // BUG: comparing different domains
+        // This comparison is meaningless!
+    }
+}
+
+// ❌ WRONG: Using monotonic for stored timestamps
+*self.sys_ts.add(slot) = monotonic_ms();  // WRONG: sys_ts must be REALTIME
+```
+
+---
+
+## 8. SLICE CREATION AND ITERATION
+
+### 8.1 Creating Slices from SHM
+
+```rust
+impl Consumer {
+    /// Create a slice view of a ring buffer array.
+    ///
+    /// SAFETY: ptr must be valid and properly aligned.
+    /// The returned slice is valid for the lifetime of self.
+    #[inline(always)]
+    unsafe fn make_slice(&self, ptr: *const f64, sym_idx: usize) -> &[f64] {
+        let offset = sym_idx * self.capacity;
+        std::slice::from_raw_parts(ptr.add(offset), self.capacity)
+    }
+}
+```
+
+### 8.2 Iterating Over Ring Buffer
+
+```rust
+// Consumer-side iteration pattern:
+let result = consumer.get("BTCUSDT");
+let prices = result.prices;
+let first_seq = result.first_seq;
+let next_seq = result.next_seq;
+let mask = prices.len() - 1;
+
+for seq in first_seq..next_seq {
+    let idx = (seq as usize) & mask;
+    let price = prices[idx];
+    // Process...
+}
+```
+
+---
+
+## 9. EXCHANGE ADAPTER LAYER
+
+### 9.1 Purpose
+
+The adapter layer provides:
+1. Exchange-agnostic API for strategies
+2. Automatic routing to exchange-specific implementations
+3. Wrapper types that hide consumer_id complexity
+
+### 9.2 Standard Adapter Pattern
+
+```rust
+/// Exchange-agnostic wrapper for consumers
+pub struct XxxFeedWrapper {
+    consumer_id: i32,
+    feed: Box<dyn XxxFeed>,
+    exchange: Exchange,
+}
+
+impl XxxFeedWrapper {
+    pub fn get(&mut self, symbol: &str) -> ConsumerResult {
+        self.feed.get_xxx(self.consumer_id, symbol)
+    }
+
+    pub fn peek(&self, symbol: &str) -> ConsumerResult {
+        self.feed.peek_xxx(self.consumer_id, symbol)
+    }
+
+    pub fn get_all(&mut self) -> HashMap<String, ConsumerResult> {
+        self.feed.get_all_xxx(self.consumer_id)
+    }
+}
+
+/// Start exchange-agnostic data feed.
+pub fn run_xxx(
+    symbols: &[String],
+    exchange: Exchange,
+    capacity: usize,
+) -> Result<XxxFeedWrapper, Error> {
+    let (cid, feed): (i32, Box<dyn XxxFeed>) = match exchange {
+        Exchange::Aster => {
+            let (cid, feed) = run_aster_xxx(symbols, capacity)?;
+            (cid, Box::new(feed))
+        }
+        Exchange::Binance => {
+            let (cid, feed) = run_binance_xxx(symbols, capacity)?;
+            (cid, Box::new(feed))
+        }
+    };
+
+    Ok(XxxFeedWrapper { consumer_id: cid, feed, exchange })
+}
+```
+
+### 9.3 Multi-Symbol ETL Pattern (Single-SHM)
+
+For ETL nodes that stream multiple symbols, use a **single WebSocket + single SHM** pattern:
+
+1. **Single WebSocket**: One connection handles all symbols
+2. **Single SHM**: One SHM region contains all symbols (indexed by symbol_idx)
+3. **Symbol Table**: Header contains symbol name -> index mapping
+4. **name Parameter**: Single SHM name (e.g., "ast_trades")
+
+```rust
+/// Multi-symbol trades producer using single SHM containing all symbols.
+pub struct MultiTradesProducer {
+    shm: Shmem,
+    header: *mut MultiTradesHeader,
+    // Per-symbol arrays: prices[sym_idx * capacity + slot]
+    prices: *mut f64,
+    quantities: *mut f64,
+    timestamps: *mut i64,
+    symbol_to_idx: HashMap<String, usize>,
+    capacity: usize,
+    mask: usize,
+}
+
+impl MultiTradesProducer {
+    /// Create single SHM containing all symbols.
+    pub fn create(
+        name: &str,
+        symbols: &[String],
+        capacity: usize,
+        max_symbols: usize,
+    ) -> Result<Self, Error> {
+        // 1. Calculate total SHM size for all symbols
+        // 2. Create single SharedMemory region
+        // 3. Initialize header with symbol table
+        // 4. Initialize per-symbol cursors to -1
+        // 5. Return producer
+    }
+}
+```
+
+### 9.4 Multi-Process SHM Waiting
+
+In multi-process DAGs, downstream nodes may start before upstream SHMs exist:
+
+```rust
+/// Wait for upstream SHM to exist before returning.
+pub fn wait_for_upstream_shm(
+    upstream_name: &str,
+    timeout: Duration,
+    poll_interval: Duration,
+) -> Result<(), Error> {
+    let start = Instant::now();
+
+    while start.elapsed() < timeout {
+        match Shmem::open(upstream_name) {
+            Ok(_) => return Ok(()),
+            Err(_) => std::thread::sleep(poll_interval),
+        }
+    }
+
+    Err(Error::Timeout(upstream_name.to_string()))
+}
+
+impl Aggregator {
+    pub fn create(
+        name: &str,
+        symbols: &[String],
+        upstream_name: &str,
+        wait_for_upstream_timeout: Option<Duration>,
+    ) -> Result<Self, Error> {
+        // Wait for upstream if requested
+        if let Some(timeout) = wait_for_upstream_timeout {
+            wait_for_upstream_shm(upstream_name, timeout, Duration::from_secs(2))?;
+        }
+
+        // Then attach to upstream
+        let upstream = UpstreamConsumer::attach(upstream_name)?;
+        // ...
+    }
+}
+```
+
+---
+
+## 10. ERROR HANDLING
+
+### 10.1 Standard Error Types
+
+```rust
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ShmError {
+    #[error("SHM creation failed: {0}")]
+    CreateFailed(#[from] std::io::Error),
+
+    #[error("Invalid capacity: {0} (must be power of 2)")]
+    InvalidCapacity(u64),
+
+    #[error("Symbol limit exceeded: {0} > {1}")]
+    TooManySymbols(u32, u32),
+
+    #[error("Unknown symbol: {0}")]
+    UnknownSymbol(String),
+
+    #[error("Invalid magic bytes: expected {expected:?}, got {actual:?}")]
+    InvalidMagic { expected: [u8; 8], actual: [u8; 8] },
+
+    #[error("SHM not found: {0}")]
+    NotFound(String),
+
+    #[error("Timeout waiting for upstream: {0}")]
+    Timeout(String),
+}
+```
+
+### 10.2 Result Types
+
+```rust
+pub type ShmResult<T> = Result<T, ShmError>;
+
+impl XxxProducer {
+    pub fn create(name: &str, capacity: u64) -> ShmResult<Self> {
+        // ...
+    }
+}
+```
+
+---
+
+## 11. TESTING REQUIREMENTS
+
+### 11.1 Required Tests Per Node
+
+Every SHM node MUST have:
+
+1. **Unit tests** for all methods
+2. **Integration tests** for Producer-Consumer interaction
+3. **Multi-process tests** verifying cross-process SHM access
+4. **Python equivalence tests** (if porting from Python)
+
+### 11.2 Test Patterns
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_producer_create_validates_capacity() {
+        assert!(XxxProducer::create("test", 1024).is_ok());
+        assert!(XxxProducer::create("test", 1000).is_err()); // Not power of 2
+    }
+
+    #[test]
+    fn test_consumer_gets_published_data() {
+        let producer = XxxProducer::create("test", 1024).unwrap();
+        let mut consumer = XxxConsumer::attach("test", None).unwrap();
+
+        producer.publish("BTCUSDT", 100.0, 10.0);
+
+        let result = consumer.get("BTCUSDT");
+        assert!(result.is_ready);
+        assert_eq!(result.first_seq, 0);
+        assert_eq!(result.next_seq, 1);
+    }
+
+    #[test]
+    fn test_is_ready_semantics() {
+        let producer = XxxProducer::create("test", 1024).unwrap();
+        let mut consumer = XxxConsumer::attach("test", None).unwrap();
+
+        // Not ready before first publish
+        let result = consumer.peek("BTCUSDT");
+        assert!(!result.is_ready);
+
+        // Ready after first publish
+        producer.publish("BTCUSDT", 100.0, 10.0);
+        let result = consumer.get("BTCUSDT");
+        assert!(result.is_ready);
+    }
+}
+```
+
+### 11.3 Python Equivalence Tests
+
+```rust
+#[cfg(test)]
+mod python_equivalence_tests {
+    use super::*;
+
+    /// Test vectors extracted from Python test suite
+    const PYTHON_INPUTS: &[(f64, f64, i64)] = &[
+        (100.0, 10.0, 1000),
+        (101.0, 20.0, 2000),
+        (99.5, 15.0, 3000),
+    ];
+
+    /// Expected outputs from Python
+    const PYTHON_VWAP: f64 = 100.233333333;
+
+    #[test]
+    fn test_vwap_matches_python_exactly() {
+        let mut vwap = VwapCalculator::new();
+
+        for (price, qty, _ts) in PYTHON_INPUTS {
+            vwap.add(*price, *qty);
+        }
+
+        let rust_vwap = vwap.get();
+
+        assert!(
+            (rust_vwap - PYTHON_VWAP).abs() < 1e-6,
+            "Rust VWAP {} != Python VWAP {}",
+            rust_vwap, PYTHON_VWAP
+        );
+    }
+}
+```
+
+---
+
+## 12. CHECKLIST FOR NEW SHM NODES
+
+Use this checklist when creating a new SHM node:
+
+### Pre-Implementation
+- [ ] Read the Python equivalent (if exists) thoroughly
+- [ ] Understand the data flow and upstream/downstream connections
+- [ ] Choose unique 8-byte magic bytes
+
+### Implementation
+- [ ] Create `#[repr(C)]` header struct
+- [ ] Implement Producer with `create()`, `publish()`, `add_symbol()`
+- [ ] Implement Consumer with `attach()`, `get()`, `peek()`, `get_valid_last()`
+- [ ] Use Pattern A (internal pull) if this is a streaming node
+- [ ] Include `is_ready` in all consumer outputs
+- [ ] Use REALTIME for all stored timestamps
+- [ ] Use power-of-2 capacity with bitwise masking
+- [ ] Align all offsets to 64-byte cache lines
+
+### Registration
+- [ ] Define FIELD_REGISTRY with all output fields
+- [ ] Export `get_field_registry()` and `get_magic_bytes()`
+- [ ] Add entry to MAGIC_TO_REGISTRY
+- [ ] Add entry to MAGIC_TO_CONSUMER
+
+### Testing
+- [ ] Write unit tests for all methods
+- [ ] Write integration tests for Producer-Consumer
+- [ ] Write Python equivalence tests (if porting)
+- [ ] Verify all tests pass
+
+### Documentation
+- [ ] Add module-level doc comment
+- [ ] Document all public APIs with `///` comments
+- [ ] Document all `unsafe` blocks with `// SAFETY:` comments
+- [ ] Add version note at top of file
+
+---
+
+## 13. PERFORMANCE PATTERNS (HFT REQUIREMENTS)
+
+### 13.1 Compile-Time Perfect Hash Maps
+
+**MANDATORY**: Use `phf` for static enum/lookup mappings instead of `lazy_static! { HashMap }`.
+
+**Why `phf` over `HashMap`**:
+- **Compile-time generation**: Hash function computed at build time, not runtime
+- **Zero initialization cost**: No lazy_static overhead on first access
+- **Guaranteed O(1)**: Perfect hash means no collisions, ever
+- **Smaller binary**: No HashMap resize logic or bucket management
+
+```rust
+// ❌ WRONG: lazy_static HashMap (runtime initialization)
+lazy_static! {
+    pub static ref ENUM_ORDER_TYPE: HashMap<&'static str, u8> = {
+        let mut m = HashMap::new();
+        m.insert("LIMIT", 0);
+        m.insert("MARKET", 1);
+        m
+    };
+}
+
+// ✅ CORRECT: phf compile-time perfect hash map
+use phf::phf_map;
+
+pub static ENUM_ORDER_TYPE: phf::Map<&'static str, u8> = phf_map! {
+    "LIMIT" => 0,
+    "MARKET" => 1,
+    "STOP" => 2,
+    "STOP_MARKET" => 3,
+};
+
+// Usage is identical:
+let code = ENUM_ORDER_TYPE.get("LIMIT").copied().unwrap_or(255);
+```
+
+**Cargo.toml Dependency**:
+```toml
+phf = { version = "0.11", features = ["macros"] }
+```
+
+**When to Use Each**:
+
+| Use Case | Recommended |
+|----------|-------------|
+| Static enum mappings (ORDER_TYPE, TIF, STATUS) | `phf_map!` |
+| FIELD_REGISTRY (complex struct values) | `lazy_static! { HashMap }` |
+| Runtime-built lookups | `HashMap` |
+
+### 13.2 Hot-Path Inlining
+
+**MANDATORY**: All frequently-called internal methods MUST have `#[inline(always)]`.
+
+```rust
+// ✅ CORRECT: Hot-path methods with inline(always)
+impl Producer {
+    /// Get header reference
+    #[inline(always)]
+    fn header(&self) -> &SharedHeader {
+        unsafe { &*(self.mmap.as_ptr() as *const SharedHeader) }
+    }
+
+    /// Get mutable header reference
+    #[inline(always)]
+    fn header_mut(&mut self) -> &mut SharedHeader {
+        unsafe { &mut *(self.mmap.as_mut_ptr() as *mut SharedHeader) }
+    }
+
+    /// Get symbol metadata
+    #[inline(always)]
+    fn get_symbol_metadata(&self, sym_idx: usize) -> &SymbolMetadata {
+        // ...
+    }
+}
+
+// ✅ CORRECT: Helper functions with inline(always)
+#[inline(always)]
+pub fn align_to_64(value: u64) -> u64 {
+    (value + 63) & !63
+}
+
+#[inline(always)]
+pub fn compute_earliest_retained_seq(producer_cursor: i64, capacity: u64) -> u64 {
+    let v = producer_cursor + 1 - capacity as i64;
+    if v > 0 { v as u64 } else { 0 }
+}
+
+#[inline(always)]
+pub fn realtime_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time before UNIX epoch")
+        .as_millis() as i64
+}
+```
+
+**Methods That MUST Be `#[inline(always)]`**:
+
+| Method | Reason |
+|--------|--------|
+| `header()`, `header_mut()` | Called every publish/get |
+| `get_symbol_metadata()` | Called per-symbol operations |
+| `get_consumer_cursor()`, `set_consumer_cursor()` | Hot consumer path |
+| `align_to_64()` | Called during size calculations |
+| `compute_earliest_retained_seq()` | Called every get() |
+| `realtime_ms()` | Called every publish |
+
+### 13.3 Zero-Copy JSON Parsing
+
+**MANDATORY**: Avoid allocating intermediate containers when parsing JSON in hot paths.
+
+```rust
+// ❌ WRONG: Unnecessary HashMap allocation in hot path
+pub fn ingest_raw_json(&mut self, json_bytes: &[u8]) -> Result<Option<i64>> {
+    let parsed: serde_json::Value = serde_json::from_slice(json_bytes)?;
+    if let Some(data) = parsed.get("data").and_then(|v| v.as_object()) {
+        // WRONG: Clones all keys and values into new HashMap
+        let map: HashMap<String, serde_json::Value> = data
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        self.ingest_event_dict(&map)
+    } else {
+        Ok(None)
+    }
+}
+
+// ✅ CORRECT: Zero-copy - pass serde_json::Value directly
+pub fn ingest_raw_json(&mut self, json_bytes: &[u8]) -> Result<Option<i64>> {
+    let parsed: serde_json::Value = serde_json::from_slice(json_bytes)?;
+    if let Some(data) = parsed.get("data") {
+        // Zero-copy: pass reference directly
+        self.ingest_event_value(data)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Zero-copy event ingestion from serde_json::Value
+pub fn ingest_event_value(&mut self, event: &serde_json::Value) -> Result<Option<i64>> {
+    let e = event.get("E").and_then(|v| v.as_i64())
+        .ok_or_else(|| Error::MissingField("E".into()))?;
+    let o = event.get("o").and_then(|v| v.as_object())
+        .ok_or_else(|| Error::MissingField("o".into()))?;
+    // ... use o.get("field") directly, no cloning
+}
+```
+
+### 13.4 JSON Parser Selection
+
+For maximum performance, consider these JSON parsers:
+
+| Parser | Speed | Features | Recommended Use |
+|--------|-------|----------|-----------------|
+| `serde_json` | Baseline | Full featured, widely used | Default choice |
+| `simd-json` | 2-3x faster | SIMD acceleration, drop-in replacement | Hot paths with high JSON volume |
+| `sonic-rs` | 3-4x faster | SIMD, zero-copy | Extreme performance needs |
+
+**simd-json Example**:
+```toml
+# Cargo.toml
+simd-json = "0.13"
+```
+
+```rust
+use simd_json::prelude::*;
+
+pub fn ingest_raw_json(&mut self, json_bytes: &mut [u8]) -> Result<Option<i64>> {
+    // Note: simd-json modifies input buffer in place for zero-copy
+    match simd_json::to_borrowed_value(json_bytes) {
+        Ok(parsed) => {
+            if let Some(data) = parsed.get("data") {
+                self.ingest_event_value_simd(data)
+            } else {
+                Ok(None)
+            }
+        }
+        Err(_) => Ok(None),
+    }
+}
+```
+
+**Trade-offs**:
+- `simd-json` requires mutable input buffer (modifies in place)
+- `simd-json` requires x86-64 with AVX2 or ARM with NEON
+- Consider fallback to `serde_json` on unsupported platforms
+
+### 13.5 Array Shifting with `ptr::copy`
+
+**MANDATORY**: Use `std::ptr::copy` instead of explicit loops for array shifting operations.
+
+**Why `ptr::copy` over loops**:
+- **memcpy/memmove equivalent**: Compiles to optimized memory move instructions
+- **10-20% faster**: For shifts of 5+ elements, significant improvement
+- **Cache-friendly**: Single memory operation vs. multiple load/stores
+- **SIMD auto-vectorization**: Compiler can use SIMD instructions for bulk moves
+
+**When to Use**:
+- Orderbook level insertion/deletion (shifting price/size arrays)
+- Ring buffer compaction
+- Any sorted array maintenance with insert/delete operations
+
+**Pattern: Shift Left (Delete)**
+
+```rust
+// ❌ WRONG: Explicit loop (slower for n > 5)
+for i in pos..count - 1 {
+    prices[i] = prices[i + 1];
+    sizes[i] = sizes[i + 1];
+}
+
+// ✅ CORRECT: ptr::copy (memcpy-equivalent)
+let shift_count = count - pos - 1;
+if shift_count > 0 {
+    unsafe {
+        std::ptr::copy(
+            prices.as_ptr().add(pos + 1),     // src: element after deletion point
+            prices.as_mut_ptr().add(pos),     // dst: deletion point
+            shift_count,                       // count: elements to move
+        );
+        std::ptr::copy(
+            sizes.as_ptr().add(pos + 1),
+            sizes.as_mut_ptr().add(pos),
+            shift_count,
+        );
+    }
+}
+```
+
+**Pattern: Shift Right (Insert)**
+
+```rust
+// ❌ WRONG: Reverse loop (slower for n > 5)
+for i in (pos..count).rev() {
+    prices[i + 1] = prices[i];
+    sizes[i + 1] = sizes[i];
+}
+
+// ✅ CORRECT: ptr::copy (handles overlapping regions correctly)
+let shift_count = count - pos;
+if shift_count > 0 {
+    unsafe {
+        std::ptr::copy(
+            prices.as_ptr().add(pos),         // src: insertion point
+            prices.as_mut_ptr().add(pos + 1), // dst: one position right
+            shift_count,                       // count: elements to move
+        );
+        std::ptr::copy(
+            sizes.as_ptr().add(pos),
+            sizes.as_mut_ptr().add(pos + 1),
+            shift_count,
+        );
+    }
+}
+```
+
+**Safety Notes**:
+- `ptr::copy` handles overlapping memory regions correctly (like `memmove`)
+- Always check `shift_count > 0` before calling to avoid UB with zero-length copies
+- Ensure source and destination are within bounds
+- The arrays must be contiguous (which `Vec<T>` guarantees)
+
+**Real-World Example (Orderbook Updates)**:
+
+```rust
+impl OrderBook {
+    /// Apply a single bid update (descending order: best bid first)
+    ///
+    /// Uses `ptr::copy` for efficient array shifting.
+    fn apply_bid_update(&mut self, price: f64, size: f64) {
+        if size == 0.0 {
+            // Delete: find and remove
+            let pos = self.bisect_left_desc(&self.bid_prices[..self.bid_count], price);
+            if pos < self.bid_count && self.bid_prices[pos] == price {
+                let shift_count = self.bid_count - pos - 1;
+                if shift_count > 0 {
+                    unsafe {
+                        std::ptr::copy(
+                            self.bid_prices.as_ptr().add(pos + 1),
+                            self.bid_prices.as_mut_ptr().add(pos),
+                            shift_count,
+                        );
+                        std::ptr::copy(
+                            self.bid_sizes.as_ptr().add(pos + 1),
+                            self.bid_sizes.as_mut_ptr().add(pos),
+                            shift_count,
+                        );
+                    }
+                }
+                if self.bid_count > 0 {
+                    self.bid_prices[self.bid_count - 1] = 0.0;
+                    self.bid_sizes[self.bid_count - 1] = 0.0;
+                    self.bid_count -= 1;
+                }
+            }
+        } else {
+            // Insert: shift right and insert
+            let pos = self.bisect_left_desc(&self.bid_prices[..self.bid_count], price);
+            if pos < self.bid_count && self.bid_prices[pos] == price {
+                self.bid_sizes[pos] = size; // Update existing
+            } else if self.bid_count < self.depth_limit {
+                let shift_count = self.bid_count - pos;
+                if shift_count > 0 {
+                    unsafe {
+                        std::ptr::copy(
+                            self.bid_prices.as_ptr().add(pos),
+                            self.bid_prices.as_mut_ptr().add(pos + 1),
+                            shift_count,
+                        );
+                        std::ptr::copy(
+                            self.bid_sizes.as_ptr().add(pos),
+                            self.bid_sizes.as_mut_ptr().add(pos + 1),
+                            shift_count,
+                        );
+                    }
+                }
+                self.bid_prices[pos] = price;
+                self.bid_sizes[pos] = size;
+                self.bid_count += 1;
+            }
+        }
+    }
+}
+```
+
+### 13.6 Build & Codegen Settings (MANDATORY for Production)
+
+**MANDATORY**: All production HFT binaries MUST use optimized release profiles.
+
+#### 13.6.1 Release Profile Configuration
+
+```toml
+# Cargo.toml - HFT-optimized release profile
+[profile.release]
+opt-level = 3           # Maximum optimization
+lto = "thin"            # Link-time optimization (try "fat" for final binaries)
+codegen-units = 1       # Single codegen unit for better optimization
+panic = "abort"         # Eliminates unwinder overhead
+incremental = false     # Disable incremental for reproducible builds
+
+# For final production binaries, consider:
+[profile.production]
+inherits = "release"
+lto = "fat"             # Full LTO for maximum optimization
+strip = true            # Strip symbols for smaller binary
+```
+
+**Profile Options Explained**:
+
+| Option | Value | Effect |
+|--------|-------|--------|
+| `opt-level` | `3` | Maximum LLVM optimization passes |
+| `lto` | `"thin"` | Cross-crate inlining, faster link time |
+| `lto` | `"fat"` | Full LTO, best codegen, slower link |
+| `codegen-units` | `1` | Better optimization, slower compile |
+| `panic` | `"abort"` | No unwinder, smaller binary, faster |
+| `incremental` | `false` | Reproducible builds, better optimization |
+
+#### 13.6.2 Target CPU Optimization
+
+**MANDATORY**: Production builds MUST target the deployment CPU.
+
+```bash
+# Build for the current machine's CPU (best performance)
+RUSTFLAGS="-C target-cpu=native" cargo build --release
+
+# Or target a specific microarchitecture
+RUSTFLAGS="-C target-cpu=skylake" cargo build --release
+RUSTFLAGS="-C target-cpu=znver3" cargo build --release
+
+# Inspect available CPUs and features
+rustc --print target-cpus
+rustc --print target-features
+```
+
+**Why Target-Specific Builds Matter**:
+- Unlocks CPU-specific SIMD instructions (AVX2, AVX-512, etc.)
+- Enables optimal instruction scheduling for the microarchitecture
+- Can improve performance by 10-30% on compute-heavy code
+
+#### 13.6.3 Profile-Guided Optimization (PGO)
+
+**RECOMMENDED**: Use PGO for final production binaries.
+
+```bash
+# Step 1: Build with profiling instrumentation
+RUSTFLAGS="-C profile-generate=/tmp/pgo-data" cargo build --release
+
+# Step 2: Run representative workload (tests, benchmarks, simulated traffic)
+./target/release/my_binary  # Run typical workloads
+
+# Step 3: Merge profile data
+llvm-profdata merge -o /tmp/merged.profdata /tmp/pgo-data
+
+# Step 4: Rebuild with profile data
+RUSTFLAGS="-C profile-use=/tmp/merged.profdata" cargo build --release
+```
+
+**PGO Benefits**:
+- Better code layout based on actual execution patterns
+- Improved inlining decisions
+- Optimized branch prediction hints
+- Typical improvement: 5-15% on hot paths
+
+### 13.7 CPU Features & SIMD
+
+#### 13.7.1 Target Feature Gates
+
+**MANDATORY**: Use runtime feature detection for portable SIMD code.
+
+```rust
+// Define SIMD kernel with target feature
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn process_prices_avx2(prices: &[f64], output: &mut [f64]) {
+    use std::arch::x86_64::*;
+    // AVX2-optimized implementation
+    // ...
+}
+
+// Portable fallback
+#[inline]
+fn process_prices_scalar(prices: &[f64], output: &mut [f64]) {
+    for (i, &p) in prices.iter().enumerate() {
+        output[i] = p * 1.001; // Example operation
+    }
+}
+
+// Runtime dispatch
+#[inline]
+pub fn process_prices(prices: &[f64], output: &mut [f64]) {
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: Feature detection guarantees AVX2 is available
+        unsafe { process_prices_avx2(prices, output) }
+    } else {
+        process_prices_scalar(prices, output)
+    }
+}
+```
+
+#### 13.7.2 Common SIMD Feature Gates
+
+| Feature | Detection Macro | Use Case |
+|---------|-----------------|----------|
+| AVX2 | `is_x86_feature_detected!("avx2")` | 256-bit float/int ops |
+| AVX-512 | `is_x86_feature_detected!("avx512f")` | 512-bit ops (server CPUs) |
+| FMA | `is_x86_feature_detected!("fma")` | Fused multiply-add |
+| NEON | `is_aarch64_feature_detected!("neon")` | ARM 128-bit SIMD |
+
+#### 13.7.3 Using std::arch Intrinsics
+
+```rust
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::*;
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn dot_product_avx2(a: &[f64; 4], b: &[f64; 4]) -> f64 {
+    let va = _mm256_loadu_pd(a.as_ptr());
+    let vb = _mm256_loadu_pd(b.as_ptr());
+    let prod = _mm256_mul_pd(va, vb);
+
+    // Horizontal sum
+    let sum1 = _mm256_hadd_pd(prod, prod);
+    let high = _mm256_extractf128_pd(sum1, 1);
+    let low = _mm256_castpd256_pd128(sum1);
+    let sum2 = _mm_add_pd(high, low);
+    _mm_cvtsd_f64(sum2)
+}
+```
+
+### 13.8 Branching & Hot-Path Hygiene
+
+#### 13.8.1 Cold Path Marking
+
+**MANDATORY**: Mark error/slow paths as `#[cold]` to improve I-cache locality.
+
+```rust
+// ✅ CORRECT: Cold error path
+#[cold]
+#[inline(never)]
+fn handle_error(err: ShmError) -> ! {
+    eprintln!("Fatal SHM error: {:?}", err);
+    std::process::abort();
+}
+
+impl Producer {
+    #[inline(always)]
+    pub fn publish(&mut self, price: f64) -> Result<u64, ShmError> {
+        if price <= 0.0 {
+            return Err(handle_validation_error(price)); // Cold path
+        }
+        // Hot path continues...
+        Ok(self.publish_internal(price))
+    }
+}
+
+#[cold]
+fn handle_validation_error(price: f64) -> ShmError {
+    ShmError::InvalidPrice(price)
+}
+```
+
+#### 13.8.2 Inline Guidelines
+
+| Attribute | Use Case | Effect |
+|-----------|----------|--------|
+| `#[inline(always)]` | Tiny, proven-win helpers (< 10 lines) | Forces inlining |
+| `#[inline]` | Small functions, cross-crate | Suggests inlining |
+| `#[inline(never)]` | Cold/error paths | Prevents bloat |
+| (none) | Default | Compiler decides |
+
+**WARNING**: Overuse of `#[inline(always)]` bloats code and hurts I-cache.
+
+#### 13.8.3 Spin Loop for Short Waits
+
+**MANDATORY**: Use `std::hint::spin_loop()` for bounded busy-waits.
+
+```rust
+use std::hint::spin_loop;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// Wait for producer to publish, with bounded spinning.
+#[inline]
+fn wait_for_data(cursor: &AtomicI64, expected: i64, max_spins: u32) -> bool {
+    for _ in 0..max_spins {
+        if cursor.load(Ordering::Acquire) >= expected {
+            return true;
+        }
+        spin_loop(); // CPU hint: we're spinning
+    }
+    false // Timeout - caller should yield/park
+}
+```
+
+**Why `spin_loop()` over busy-wait**:
+- Emits `PAUSE` instruction on x86 (reduces power, improves SMT)
+- Prevents speculative execution waste
+- Required for correct spin-wait on modern CPUs
+
+### 13.9 Bounds Checks & Iterator Patterns
+
+#### 13.9.1 Iterator Preference
+
+**MANDATORY**: Prefer iterators over indexing to enable bounds check elimination.
+
+```rust
+// ✅ CORRECT: Iterator form (bounds checks eliminated)
+fn sum_prices(prices: &[f64]) -> f64 {
+    prices.iter().sum()
+}
+
+fn scale_prices(prices: &[f64], output: &mut [f64], scale: f64) {
+    for (out, &price) in output.iter_mut().zip(prices.iter()) {
+        *out = price * scale;
+    }
+}
+
+// ❌ AVOID: Indexing (bounds checks on every access)
+fn sum_prices_indexed(prices: &[f64]) -> f64 {
+    let mut sum = 0.0;
+    for i in 0..prices.len() {
+        sum += prices[i]; // Bounds check here
+    }
+    sum
+}
+```
+
+#### 13.9.2 Unchecked Access (Use Sparingly)
+
+**CAUTION**: Only use `get_unchecked` after profiling proves it helps.
+
+```rust
+impl Consumer {
+    /// Get price at ring slot.
+    ///
+    /// # Safety
+    /// `slot` must be < capacity (caller responsible for bounds).
+    #[inline(always)]
+    unsafe fn get_price_unchecked(&self, slot: usize) -> f64 {
+        debug_assert!(slot < self.capacity);
+        *self.prices.get_unchecked(slot)
+    }
+
+    /// Safe iteration over ring buffer (preferred).
+    #[inline]
+    pub fn iter_prices(&self, start: u64, end: u64) -> impl Iterator<Item = f64> + '_ {
+        let mask = self.capacity - 1;
+        (start..end).map(move |seq| {
+            let slot = (seq as usize) & mask;
+            // SAFETY: mask guarantees slot < capacity
+            unsafe { self.get_price_unchecked(slot) }
+        })
+    }
+}
+```
+
+### 13.10 Memory, Allocation & Layout
+
+#### 13.10.1 Zero-Allocation Hot Paths
+
+**MANDATORY**: No heap allocation on tick-to-trade paths.
+
+```rust
+// ❌ WRONG: Allocation in hot path
+fn process_update(&mut self, update: &Update) {
+    let formatted = format!("Price: {}", update.price); // ALLOCATION!
+    self.log_buffer.push(formatted); // ALLOCATION!
+}
+
+// ✅ CORRECT: Pre-allocated buffers
+struct Processor {
+    scratch_buffer: [u8; 256],  // Stack-allocated scratch
+    log_buffer: ArrayVec<LogEntry, 1024>,  // Fixed-capacity, no alloc
+}
+
+fn process_update(&mut self, update: &Update) {
+    // Write to pre-allocated scratch, no heap allocation
+    let len = write_price_to_buffer(&mut self.scratch_buffer, update.price);
+    // ...
+}
+```
+
+#### 13.10.2 Stack-Based Small Vectors
+
+```toml
+# Cargo.toml
+[dependencies]
+arrayvec = "0.7"
+smallvec = "1.11"
+```
+
+```rust
+use arrayvec::ArrayVec;
+use smallvec::SmallVec;
+
+// Fixed maximum capacity, stack-allocated
+type SymbolBuffer = ArrayVec<String, 64>;
+
+// Stack for small counts, heap for overflow
+type PriceBuffer = SmallVec<[f64; 32]>;
+
+impl Producer {
+    fn collect_updates(&mut self) -> ArrayVec<Update, 256> {
+        let mut updates = ArrayVec::new();
+        // No heap allocation until we try to exceed 256 elements
+        // (which panics for ArrayVec, spills to heap for SmallVec)
+        updates
+    }
+}
+```
+
+#### 13.10.3 MaybeUninit for Scratch Buffers
+
+```rust
+use std::mem::MaybeUninit;
+
+/// Scratch buffer that avoids eager zeroing.
+struct ScratchBuffer {
+    data: [MaybeUninit<f64>; 1024],
+    len: usize,
+}
+
+impl ScratchBuffer {
+    /// Create uninitialized buffer (fast, no zeroing).
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            data: [MaybeUninit::uninit(); 1024],
+            len: 0,
+        }
+    }
+
+    /// Write to position (caller must track initialization).
+    #[inline]
+    unsafe fn write(&mut self, pos: usize, value: f64) {
+        debug_assert!(pos < 1024);
+        self.data[pos].write(value);
+        if pos >= self.len {
+            self.len = pos + 1;
+        }
+    }
+
+    /// Read initialized portion as slice.
+    #[inline]
+    fn as_slice(&self) -> &[f64] {
+        // SAFETY: All elements 0..len have been written
+        unsafe {
+            std::slice::from_raw_parts(
+                self.data.as_ptr() as *const f64,
+                self.len,
+            )
+        }
+    }
+}
+```
+
+#### 13.10.4 Cache Line Padding
+
+**MANDATORY**: Pad hot atomics to prevent false sharing.
+
+```rust
+use crossbeam_utils::CachePadded;
+use std::sync::atomic::AtomicI64;
+
+// ❌ WRONG: Adjacent atomics cause false sharing
+struct BadCounters {
+    counter1: AtomicI64,  // Same cache line as counter2!
+    counter2: AtomicI64,
+}
+
+// ✅ CORRECT: Padded to separate cache lines
+struct GoodCounters {
+    counter1: CachePadded<AtomicI64>,
+    counter2: CachePadded<AtomicI64>,
+}
+
+// Or manual padding:
+#[repr(C, align(64))]
+struct PaddedCounter {
+    value: AtomicI64,
+    _pad: [u8; 56],  // Pad to 64 bytes
+}
+```
+
+#### 13.10.5 Explicit Memory Layout
+
+```rust
+// ✅ CORRECT: Explicit C-compatible layout for SHM
+#[repr(C, align(64))]
+pub struct SharedHeader {
+    pub magic: [u8; 8],
+    pub version: u32,
+    pub capacity: u64,
+    // ...
+}
+
+// Explicit alignment for SIMD operations
+#[repr(C, align(32))]
+pub struct AlignedPriceBuffer {
+    pub prices: [f64; 4],  // 32-byte aligned for AVX
+}
+```
+
+### 13.11 Concurrency & Atomics (Latency-Safe)
+
+#### 13.11.1 Memory Ordering Selection
+
+**MANDATORY**: Use weakest correct ordering to minimize latency.
+
+| Ordering | Cost | Use Case |
+|----------|------|----------|
+| `Relaxed` | Lowest | Statistics, counters (no sync needed) |
+| `Acquire` | Low | Reading data guarded by cursor |
+| `Release` | Low | Publishing data |
+| `AcqRel` | Medium | Read-modify-write on cursors |
+| `SeqCst` | Highest | **Avoid unless absolutely required** |
+
+```rust
+use std::sync::atomic::{AtomicI64, Ordering};
+
+impl Producer {
+    #[inline(always)]
+    pub fn publish(&self, /* ... */) -> u64 {
+        // Claim slot with AcqRel (need to see previous writes, make ours visible)
+        let seq = self.cursor.fetch_add(1, Ordering::AcqRel);
+
+        // Write data (no ordering needed, cursor provides sync)
+        unsafe {
+            *self.prices.add(slot) = price;
+        }
+
+        // Update diagnostic counter (Relaxed OK, just stats)
+        self.total_published.fetch_add(1, Ordering::Relaxed);
+
+        seq as u64
+    }
+}
+
+impl Consumer {
+    #[inline(always)]
+    pub fn get(&mut self, /* ... */) {
+        // Acquire to see producer's writes
+        let prod_cursor = self.prod_cursor.load(Ordering::Acquire);
+        // ...
+    }
+}
+```
+
+#### 13.11.2 SPSC Ring Buffer Pattern
+
+```rust
+use std::hint::spin_loop;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// Lock-free SPSC ring buffer with bounded spinning.
+pub struct SpscRing {
+    buffer: Box<[f64]>,
+    capacity: usize,
+    mask: usize,
+    producer_cursor: CachePadded<AtomicI64>,
+    consumer_cursor: CachePadded<AtomicI64>,
+}
+
+impl SpscRing {
+    /// Producer: publish value, returns sequence number.
+    #[inline(always)]
+    pub fn publish(&self, value: f64) -> i64 {
+        let seq = self.producer_cursor.fetch_add(1, Ordering::AcqRel);
+        let slot = (seq as usize) & self.mask;
+
+        // SAFETY: Single producer, slot is valid
+        unsafe {
+            *self.buffer.as_ptr().add(slot).cast_mut() = value;
+        }
+
+        seq
+    }
+
+    /// Consumer: try to get next value with bounded spinning.
+    #[inline]
+    pub fn try_get(&self, max_spins: u32) -> Option<f64> {
+        let my_cursor = self.consumer_cursor.load(Ordering::Relaxed);
+        let target = my_cursor + 1;
+
+        // Bounded spin wait
+        for _ in 0..max_spins {
+            let prod = self.producer_cursor.load(Ordering::Acquire);
+            if prod >= target {
+                let slot = (my_cursor as usize) & self.mask;
+                let value = unsafe { *self.buffer.as_ptr().add(slot) };
+                self.consumer_cursor.store(target, Ordering::Release);
+                return Some(value);
+            }
+            spin_loop();
+        }
+
+        None // Caller should yield/park
+    }
+}
+```
+
+### 13.12 Post-Link Optimization (Optional)
+
+#### 13.12.1 LLVM BOLT
+
+For maximum performance on final production binaries:
+
+```bash
+# Build with PGO first (provides profile data)
+# Then use BOLT for code layout optimization
+
+# Instrument binary
+llvm-bolt ./target/release/my_binary -instrument -o ./my_binary.inst
+
+# Run workload
+./my_binary.inst  # Generates profile data
+
+# Optimize with BOLT
+llvm-bolt ./target/release/my_binary \
+    -o ./my_binary.bolt \
+    -data=./perf.fdata \
+    -reorder-blocks=ext-tsp \
+    -reorder-functions=hfsort \
+    -split-functions=3 \
+    -split-all-cold \
+    -split-eh \
+    -dyno-stats
+```
+
+**BOLT Benefits**:
+- Reorders hot code for better I-cache locality
+- Splits cold code out of hot regions
+- Typical improvement: 5-10% on hot paths
+
+### 13.13 Hot Path Anti-Patterns (FORBIDDEN)
+
+**MANDATORY**: These are FORBIDDEN on the tick-to-trade path.
+
+```rust
+// ❌ FORBIDDEN: Allocation
+let s = format!("Price: {}", price);
+let v = vec![1, 2, 3];
+
+// ❌ FORBIDDEN: Logging with formatting
+log::info!("Received price: {}", price);
+println!("Update: {:?}", update);
+
+// ❌ FORBIDDEN: String operations
+let symbol = format!("{}USDT", base);
+symbol.to_uppercase();
+
+// ❌ FORBIDDEN: Error handling with backtraces
+let err = anyhow::anyhow!("Error occurred");  // Captures backtrace!
+
+// ❌ FORBIDDEN: Async executors
+tokio::spawn(async { /* ... */ });  // Runtime overhead
+
+// ❌ FORBIDDEN: Mutex/RwLock in hot path
+let guard = self.data.lock().unwrap();
+
+// ❌ FORBIDDEN: Panics as control flow
+let value = some_option.unwrap();  // Can panic!
+```
+
+**CORRECT Patterns**:
+
+```rust
+// ✅ CORRECT: Pre-computed, no allocation
+const SYMBOL: &str = "BTCUSDT";
+
+// ✅ CORRECT: Error codes, no allocation
+enum FastError {
+    InvalidPrice,
+    BufferFull,
+}
+
+// ✅ CORRECT: Option handling without panic
+let value = match some_option {
+    Some(v) => v,
+    None => return Err(FastError::InvalidPrice),
+};
+
+// ✅ CORRECT: Lock-free atomics
+let cursor = self.cursor.load(Ordering::Acquire);
+```
+
+### 13.14 Benchmarking & Measurement
+
+#### 13.14.1 Using black_box
+
+**MANDATORY**: Use `std::hint::black_box` in microbenchmarks.
+
+```rust
+use std::hint::black_box;
+
+#[cfg(test)]
+mod benches {
+    use super::*;
+
+    fn bench_publish() {
+        let mut producer = Producer::create("test", 1024).unwrap();
+
+        let start = std::time::Instant::now();
+        for i in 0..1_000_000 {
+            // black_box prevents compiler from optimizing away the work
+            black_box(producer.publish(black_box(100.0 + i as f64)));
+        }
+        let elapsed = start.elapsed();
+
+        println!("1M publishes: {:?} ({:.0} ns/op)",
+            elapsed, elapsed.as_nanos() as f64 / 1_000_000.0);
+    }
+}
+```
+
+#### 13.14.2 Criterion Benchmarks
+
+```toml
+# Cargo.toml
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "shm_benchmarks"
+harness = false
+```
+
+```rust
+// benches/shm_benchmarks.rs
+use criterion::{black_box, criterion_group, criterion_main, Criterion};
+
+fn bench_ring_publish(c: &mut Criterion) {
+    let mut producer = Producer::create("bench", 4096).unwrap();
+
+    c.bench_function("ring_publish", |b| {
+        b.iter(|| {
+            producer.publish(black_box(100.0))
+        })
+    });
+}
+
+fn bench_ring_get(c: &mut Criterion) {
+    let producer = Producer::create("bench", 4096).unwrap();
+    // Publish some data first
+    for i in 0..1000 {
+        producer.publish(100.0 + i as f64);
+    }
+
+    let mut consumer = Consumer::attach("bench", None).unwrap();
+
+    c.bench_function("ring_get", |b| {
+        b.iter(|| {
+            black_box(consumer.get("BTCUSDT"))
+        })
+    });
+}
+
+criterion_group!(benches, bench_ring_publish, bench_ring_get);
+criterion_main!(benches);
+```
+
+### 13.15 Performance Checklist
+
+Before shipping any SHM node, verify:
+
+**Build Configuration:**
+- [ ] Release profile has `opt-level = 3`, `lto = "thin"/"fat"`, `codegen-units = 1`
+- [ ] `panic = "abort"` for production binaries
+- [ ] Built with `RUSTFLAGS="-C target-cpu=native"` for deployment target
+- [ ] Consider PGO for final production builds
+
+**Code Patterns:**
+- [ ] All enum mappings use `phf_map!` (not `lazy_static! { HashMap }`)
+- [ ] All hot-path internal methods have `#[inline(always)]`
+- [ ] Cold/error paths marked with `#[cold]` and `#[inline(never)]`
+- [ ] No unnecessary allocations in ingest/publish paths
+- [ ] JSON parsing uses zero-copy patterns (`&serde_json::Value` not `HashMap`)
+- [ ] Consider `simd-json` for high-volume JSON parsing
+- [ ] Array shifting uses `ptr::copy` (not explicit loops)
+- [ ] Iterators preferred over indexing for bounds check elimination
+
+**Memory & Concurrency:**
+- [ ] Hot atomics padded with `CachePadded` to prevent false sharing
+- [ ] Weakest correct atomic ordering used (avoid `SeqCst`)
+- [ ] `spin_loop()` used for bounded busy-waits
+- [ ] Pre-allocated buffers for scratch space (no hot-path allocation)
+
+**SIMD (if applicable):**
+- [ ] `#[target_feature(enable = "...")]` for SIMD kernels
+- [ ] Runtime feature detection with fallback
+- [ ] Aligned data for SIMD loads/stores
+
+**Verification:**
+- [ ] Profile with `criterion` benchmarks
+- [ ] Verify no allocations with `#[global_allocator]` + counting allocator
+- [ ] Test with CPU features matching production
+
+### 13.16 Non-Blocking I/O (MANDATORY)
+
+**MANDATORY**: All I/O writes (database, file, network) MUST be offloaded to background threads.
+The hot path MUST NEVER block on I/O operations.
+
+#### 13.16.1 The Non-Blocking I/O Principle
+
+```
+HOT PATH (main thread)           BACKGROUND WORKERS
+─────────────────────           ──────────────────
+│
+│ try_send() / ring.push()  ──► DbLogger / File Writer
+│ (non-blocking)                (async batched writes)
+│
+│ mmap write (atomic)           State Saver Threads
+│ (no syscall)                  (periodic snapshots)
+│
+│ return immediately            REST API Workers
+│                               (network calls, retries)
+```
+
+**Why This Matters**:
+- Database writes: 1-100ms latency
+- File I/O: 0.1-10ms latency
+- Network calls: 10-1000ms latency
+- Hot path target: < 10μs
+
+A single blocking I/O call can add 1000x+ latency to the hot path.
+
+#### 13.16.2 Required Pattern: Channel + Background Worker
+
+```rust
+use tokio::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// I/O item to be processed by background worker
+pub enum IoItem {
+    DbRecord(ActionRecord),
+    FileWrite(Vec<u8>),
+    RestCall(RestRequest),
+}
+
+/// Non-blocking logger with background worker
+pub struct NonBlockingLogger {
+    tx: mpsc::Sender<IoItem>,
+    stop_signal: Arc<AtomicBool>,
+}
+
+impl NonBlockingLogger {
+    /// Start background worker thread
+    pub fn start(dsn: &str, buffer_capacity: usize) -> Self {
+        let (tx, rx) = mpsc::channel(buffer_capacity);
+        let stop_signal = Arc::new(AtomicBool::new(false));
+
+        // Spawn background worker
+        let worker_stop = stop_signal.clone();
+        tokio::spawn(async move {
+            Self::worker_loop(dsn, rx, worker_stop).await;
+        });
+
+        Self { tx, stop_signal }
+    }
+
+    /// HOT PATH: Non-blocking send to background worker
+    #[inline(always)]
+    pub fn log(&self, record: ActionRecord) {
+        // try_send is NON-BLOCKING - fails immediately if channel full
+        let _ = self.tx.try_send(IoItem::DbRecord(record));
+        // Silently drop if buffer full (acceptable for logs)
+    }
+
+    /// Background worker: batched async I/O
+    async fn worker_loop(
+        dsn: &str,
+        mut rx: mpsc::Receiver<IoItem>,
+        stop_signal: Arc<AtomicBool>,
+    ) {
+        let pool = create_db_pool(dsn).await;
+        let mut batch = Vec::with_capacity(100);
+
+        loop {
+            tokio::select! {
+                item = rx.recv() => {
+                    match item {
+                        Some(IoItem::DbRecord(r)) => batch.push(r),
+                        None => break,
+                        _ => {}
+                    }
+
+                    // Flush when batch is full
+                    if batch.len() >= 100 {
+                        Self::flush_batch(&pool, &mut batch).await;
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                    // Periodic flush
+                    if !batch.is_empty() {
+                        Self::flush_batch(&pool, &mut batch).await;
+                    }
+
+                    if stop_signal.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+#### 13.16.3 Required Pattern: Ring Buffer for High-Throughput
+
+For very high throughput (>100k events/sec), use lock-free ring buffers:
+
+```rust
+use rtrb::RingBuffer;
+
+/// Ultra-low-latency writer using SPSC ring buffer
+pub struct RingBufferWriter {
+    producer: rtrb::Producer<WriteItem>,
+}
+
+impl RingBufferWriter {
+    pub fn new(capacity: usize) -> (Self, WriterWorker) {
+        let (producer, consumer) = RingBuffer::new(capacity);
+
+        (
+            Self { producer },
+            WriterWorker { consumer },
+        )
+    }
+
+    /// HOT PATH: Lock-free push (< 100ns)
+    #[inline(always)]
+    pub fn push(&mut self, item: WriteItem) -> bool {
+        self.producer.push(item).is_ok()
+    }
+}
+
+/// Background worker drains ring buffer
+pub struct WriterWorker {
+    consumer: rtrb::Consumer<WriteItem>,
+}
+
+impl WriterWorker {
+    pub fn run(&mut self, pool: &DbPool) {
+        let mut drain_buf = Vec::with_capacity(1024);
+
+        loop {
+            // Drain available items
+            while let Ok(item) = self.consumer.pop() {
+                drain_buf.push(item);
+                if drain_buf.len() >= 1024 {
+                    break;
+                }
+            }
+
+            // Batch write to database
+            if !drain_buf.is_empty() {
+                self.write_batch(pool, &drain_buf);
+                drain_buf.clear();
+            }
+
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+}
+```
+
+#### 13.16.4 I/O Types and Required Patterns
+
+| I/O Type | Hot Path Action | Background Action |
+|----------|-----------------|-------------------|
+| **Database writes** | `try_send()` to channel | Batched async INSERT/COPY |
+| **File persistence** | `ring.push()` to buffer | Periodic flush with atomic rename |
+| **REST API calls** | `try_send()` to worker | Rate-limited async requests |
+| **State snapshots** | Trigger flag or timer | Background thread saves state |
+| **Logging** | `try_send()` (drop if full) | Async file/network write |
+
+#### 13.16.5 Forbidden I/O Patterns on Hot Path
+
+```rust
+// ❌ FORBIDDEN: Blocking database write
+fn process_trade(&mut self, trade: &Trade) {
+    self.db.execute("INSERT INTO trades ...", &[&trade.price]).await;  // BLOCKS!
+}
+
+// ❌ FORBIDDEN: Blocking file write
+fn save_state(&self) {
+    let file = File::create("state.json")?;  // BLOCKS!
+    serde_json::to_writer(file, &self.state)?;  // BLOCKS!
+}
+
+// ❌ FORBIDDEN: Blocking REST call
+fn submit_order(&self, order: &Order) {
+    let response = self.client.post("/orders").json(order).send().await;  // BLOCKS!
+}
+
+// ❌ FORBIDDEN: Blocking channel send
+fn log_event(&self, event: &Event) {
+    self.tx.send(event).await;  // BLOCKS if channel full!
+}
+```
+
+#### 13.16.6 Correct I/O Patterns
+
+```rust
+// ✅ CORRECT: Non-blocking send to background worker
+fn process_trade(&mut self, trade: &Trade) {
+    let _ = self.db_tx.try_send(DbItem::Trade(trade.clone()));  // Never blocks
+    // Continue processing immediately
+}
+
+// ✅ CORRECT: Trigger background save
+fn request_state_save(&self) {
+    self.save_requested.store(true, Ordering::Release);  // Atomic flag
+    // Background thread checks flag and saves
+}
+
+// ✅ CORRECT: Queue order for background submission
+fn submit_order(&self, order: Order) {
+    let _ = self.order_tx.try_send(order);  // Never blocks
+    // TxWorker handles submission, retries, rate limiting
+}
+
+// ✅ CORRECT: Ring buffer for ultra-low-latency
+fn publish_update(&mut self, update: Update) {
+    self.ring.push(update);  // Lock-free, < 100ns
+}
+```
+
+#### 13.16.7 Buffer Sizing Guidelines
+
+| Use Case | Recommended Buffer | Rationale |
+|----------|-------------------|-----------|
+| Database logging | 10,000 items | ~10 seconds of backpressure at 1k/sec |
+| Order submission | 1,000 items | Orders are high-priority, smaller buffer OK |
+| State persistence | 1 item (flag) | Only need latest state |
+| High-frequency data | 262,144 (2^18) | Ring buffer for continuous flow |
+
+#### 13.16.8 Graceful Shutdown Pattern
+
+```rust
+impl NonBlockingLogger {
+    /// Graceful shutdown: flush remaining items before exit
+    pub async fn shutdown(&self) {
+        // Signal worker to stop
+        self.stop_signal.store(true, Ordering::SeqCst);
+
+        // Wait for worker to drain queue (with timeout)
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            self.wait_for_drain(),
+        ).await.ok();
+    }
+}
+```
+
+#### 13.16.9 Non-Blocking I/O Checklist
+
+Before shipping any component with I/O:
+
+**Architecture:**
+- [ ] All I/O operations identified (database, file, network)
+- [ ] Background worker thread/task for each I/O type
+- [ ] Channel or ring buffer connects hot path to worker
+
+**Hot Path:**
+- [ ] Only `try_send()` or `ring.push()` on hot path (non-blocking)
+- [ ] No `.await` on I/O operations in hot path
+- [ ] No `File::create/open/write` in hot path
+- [ ] No synchronous network calls in hot path
+
+**Background Workers:**
+- [ ] Batching implemented for database writes
+- [ ] Rate limiting for REST API calls
+- [ ] Atomic file writes (temp + rename) for persistence
+- [ ] Graceful shutdown drains pending items
+
+**Resilience:**
+- [ ] Buffer overflow handled gracefully (drop or backpressure)
+- [ ] Worker errors don't crash the main process
+- [ ] Metrics/logging for buffer utilization
+
+---
+
+## 14. MULTI-EXCHANGE SHM NAMING AND INTEGRATION
+
+### 14.1 Exchange Prefix Constants
+
+When supporting multiple exchanges, use consistent prefixes:
+
+```rust
+/// Exchange identifiers
+pub enum Exchange {
+    Aster,
+    Binance,
+}
+
+impl Exchange {
+    pub fn prefix(&self) -> &'static str {
+        match self {
+            Exchange::Aster => "ast",
+            Exchange::Binance => "bin",
+        }
+    }
+
+    pub fn shm_name(&self, feature: &str) -> String {
+        format!("{}_{}", self.prefix(), feature)
+    }
+}
+```
+
+### 14.2 SHM Naming Convention (MANDATORY)
+
+| Feature Type | Aster SHM Name | Binance SHM Name |
+|--------------|----------------|------------------|
+| Trades | `ast_trades` | `bin_trades` |
+| Orderbook | `ast_ob` | `bin_ob` |
+| Mark Price | `ast_mp` | `bin_mp` |
+| OHLC (1s) | `ast_ohlc_1s` | `bin_ohlc_1s` |
+| VWAP (1s) | `ast_vwap_1s` | `bin_vwap_1s` |
+| Flows (1s) | `ast_flows_1s` | `bin_flows_1s` |
+| TopN | `ast_topn` | `bin_topn` |
+| TopN TTF (1s) | `ast_topn_1s` | `bin_topn_1s` |
+| OHLC TTF (1s) | `ast_ohlc_ttf_1s` | `bin_ohlc_ttf_1s` |
+
+### 14.3 Multi-Symbol vs Per-Symbol SHM (MANDATORY)
+
+**ALWAYS use multi-symbol SHM** when the upstream data feed is multi-symbol:
+
+```rust
+// ❌ WRONG: Per-symbol SHM pattern (creates N separate SHM regions)
+for symbol in symbols {
+    let shm_name = format!("ast_ob_{}", symbol.to_lowercase());
+    let runner = SingleSymbolRunner::new(&shm_name, symbol)?;
+}
+
+// ✅ CORRECT: Multi-symbol SHM (single SHM region contains all symbols)
+let feed = MultiSymbolOrderBookFeed::new("ast_ob", symbols, capacity)?;
+```
+
+**Why multi-symbol SHM is required:**
+1. **Python fidelity**: Python uses single multi-symbol SHM
+2. **Simpler downstream**: Consumers attach to one SHM, not N
+3. **Atomic operations**: Per-symbol cursors in single header
+4. **Consistent naming**: `ast_ob` not `ast_ob_btcusdt`, `ast_ob_ethusdt`, ...
+
+### 14.4 Upstream Name vs Pattern (MANDATORY)
+
+When attaching to upstream SHM, use **upstream_name** (single SHM) not **upstream_pattern**:
+
+```rust
+// ❌ WRONG: Pattern-based (creates N consumers for N symbols)
+let aggregator = TopnAggregatorProducer::create(
+    "ast_topn",
+    &symbols,
+    "ast_ob_{symbol}",  // WRONG: pattern with {symbol} placeholder
+    capacity,
+)?;
+
+// ✅ CORRECT: Single upstream name (creates 1 consumer for multi-symbol SHM)
+let aggregator = TopnAggregatorProducer::create(
+    "ast_topn",
+    &symbols,
+    "ast_ob",  // CORRECT: single SHM name containing all symbols
+    capacity,
+)?;
+```
+
+### 14.5 TTF Integration Pattern (MANDATORY)
+
+When integrating TTF (TumblingTimeFilter) with aggregators, use **Pattern A attach methods**:
+
+```rust
+// ❌ WRONG: Pattern B - manual consumer loop (removed in v1.6)
+let consumer = OhlcAggregatorConsumer::attach(shm_name, None)?;
+for symbol in symbols {
+    let result = consumer.get(symbol)?;
+    for i in 0..num_events {
+        let event = InputEvent {
+            key_ts: result.event_ts_view[idx],
+            pass_through_values: vec![...],
+        };
+        ttf.process_event(symbol, &event);
+    }
+}
+if poll_count % 100 == 0 {
+    for symbol in symbols {
+        ttf.check_emit_on_idle(symbol, wall_ts_ms);
+    }
+}
+
+// ✅ CORRECT: Pattern A - TTF owns consumer (v1.6+)
+ttf.attach_to_ohlc_upstream(
+    shm_name,
+    wait_timeout_sec,
+    HashMap::new(),  // field_map (empty = pass-through unchanged)
+)?;
+ttf.poll();  // Handles everything internally
+```
+
+**Available attach methods:**
+- `attach_to_ohlc_upstream()`
+- `attach_to_vwap_upstream()`
+- `attach_to_flows_upstream()`
+- `attach_to_topn_upstream()`
+- `attach_to_aster_mark_price_upstream()`
+- `attach_to_binance_mark_price_upstream()`
+
+### 14.6 Persister Integration Pattern (MANDATORY)
+
+Persisters attach to **TTF output SHM**, not raw aggregator SHM:
+
+```rust
+// ❌ WRONG: Attach to raw aggregator SHM
+persister.attach_to_upstream(
+    "ast_ohlc_1s",      // Raw aggregator output
+    &field_names,
+    Some("event_ts"),
+    Some("trade_ts"),
+)?;
+
+// ✅ CORRECT: Attach to TTF output SHM
+persister.attach_to_upstream(
+    "ast_ohlc_ttf_1s",  // TTF-filtered output (time-synchronized)
+    &field_names,
+    Some("event_ts"),
+    Some("trade_ts"),
+)?;
+```
+
+**Data flow:**
+```
+Exchange → Data ETL → Aggregator → TTF → Persister → TimescaleDB
+                          ↓          ↓
+                      ast_ohlc_1s  ast_ohlc_ttf_1s
+```
+
+---
+
+## APPENDIX A: CROSS-REFERENCE WITH PYTHON
+
+| Python Pattern | Rust Equivalent |
+|----------------|-----------------|
+| `cdef class XxxProducer` | `pub struct XxxProducer` |
+| `@staticmethod def create()` | `pub fn create() -> Result<Self, Error>` |
+| `cpdef dict get()` | `pub fn get(&mut self) -> ConsumerResult` |
+| `atomic_load_i64(&ptr)` | `ptr.load(Ordering::Acquire)` |
+| `atomic_fetch_add_i64(&ptr, 1)` | `ptr.fetch_add(1, Ordering::AcqRel)` |
+| `cy_realtime_ms()` | `realtime_ms()` |
+| `np.asarray(<double[:N]>ptr)` | `std::slice::from_raw_parts(ptr, n)` |
+| `dict` return | `struct ConsumerResult` |
+| `FIELD_REGISTRY = {...}` | `lazy_static! { pub static ref FIELD_REGISTRY ... }` |
+| `ENUM_X = {"A": 0, ...}` (static) | `phf_map! { "A" => 0, ... }` |
+| `cdef inline` | `#[inline(always)]` |
+
+---
+
+## APPENDIX B: VERSION HISTORY
+
+- **v1.5 2025-12-13**: Added Section 13.16 - Non-Blocking I/O (MANDATORY)
+  - All I/O writes must be offloaded to background threads
+  - Channel + background worker pattern for database/file/network I/O
+  - Ring buffer pattern for ultra-high-throughput scenarios
+  - Forbidden vs correct I/O patterns with code examples
+  - Buffer sizing guidelines and graceful shutdown patterns
+  - Non-blocking I/O checklist for shipping components
+
+- **v1.4 2025-12-11**: Added Section 14 - Multi-Exchange SHM Naming and Integration
+  - Exchange prefix constants and naming conventions
+  - Multi-symbol vs per-symbol SHM requirements
+  - Upstream name vs pattern guidance
+  - TTF Pattern A integration patterns
+  - Persister integration patterns
+  - Based on lessons learned from run_persist_basic_features.rs refactoring
+
+- **v1.3 2025-12-07**: Comprehensive latency optimization guide (Section 13.6-13.15)
+  - Build & codegen settings (release profiles, target-cpu, PGO)
+  - CPU features & SIMD (target_feature, runtime detection, intrinsics)
+  - Branching & hot-path hygiene (#[cold], #[inline], spin_loop)
+  - Bounds checks & iterator patterns (get_unchecked guidelines)
+  - Memory, allocation & layout (zero-alloc, MaybeUninit, CachePadded)
+  - Concurrency & atomics (ordering selection, SPSC ring pattern)
+  - Post-link optimization (LLVM BOLT)
+  - Hot path anti-patterns (forbidden operations)
+  - Benchmarking & measurement (black_box, criterion)
+  - Expanded performance checklist
+
+- **v1.2 2025-12-07**: Added Section 13.5 - Array Shifting with `ptr::copy`
+  - `std::ptr::copy` pattern for efficient array shifting (memcpy-equivalent)
+  - Shift left (delete) and shift right (insert) patterns
+  - Real-world orderbook update example
+  - Updated performance checklist
+
+- **v1.1 2025-12-07**: Added Section 13 - Performance Patterns
+  - `phf` for compile-time perfect hash maps (replacing lazy_static HashMap)
+  - `#[inline(always)]` requirements for hot-path methods
+  - Zero-copy JSON parsing patterns
+  - JSON parser selection guide (serde_json, simd-json, sonic-rs)
+  - Performance checklist for SHM nodes
+
+- **v1.0 2025-12-07**: Initial Rust version (adapted from Python v1.4)
+  - Core SHM architecture patterns
+  - Pattern A (Internal Pull) requirement
+  - Field registry standard
+  - is_ready semantics
+  - Time domain standardization
+  - Producer/Consumer API standards

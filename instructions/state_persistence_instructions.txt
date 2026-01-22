@@ -1,0 +1,742 @@
+READ EVERY LINE AND ACKNOWLEDGE
+
+STATE PERSISTENCE INSTRUCTIONS FOR LONG-RUNNING RUST NODES
+
+A. OVERVIEW - WHEN TO USE STATE PERSISTENCE
+1. State persistence is REQUIRED for any node that has long-term dependencies on past datapoints.
+2. Examples include: ML models (SGD, MLP, ARF), long-window aggregators (86400s+), streaming statistics.
+3. The problem: if these nodes restart, they would need to "collect" data and buffer from step 0 again.
+4. For a 1-day aggregator, this means waiting 1 full day before the node is "ready" again. This is UNACCEPTABLE.
+5. State persistence allows nodes to pick up from an older state and continue where they stopped.
+6. The goal is that upon program restart, nodes are MORE OR LESS ready to continue immediately.
+
+B. PLANNING STATE PERSISTENCE - WHAT TO SAVE (CRITICAL SECTION)
+1. Before implementing state persistence, you MUST analyze and document EXACTLY which state variables to save.
+2. You MUST explain WHY each variable is being saved and HOW it leads to recovery.
+3. Often, you do NOT need to save entire arrays. Think about the MINIMAL state needed.
+4. Follow this analysis pattern for EVERY node:
+
+   ANALYSIS TEMPLATE:
+   ==================
+   Node: [Node Name]
+   Window/Dependency: [e.g., 86400 seconds, 30 days of data points]
+
+   STATE VARIABLES TO PERSIST:
+   ---------------------------
+   Variable 1: [name, type, shape]
+   - WHY: [Why this variable is necessary for recovery]
+   - HOW: [How this enables recovery - what computation can be resumed]
+
+   Variable 2: [name, type, shape]
+   - WHY: ...
+   - HOW: ...
+
+   RECOVERY PROCESS:
+   -----------------
+   1. Load [variables]
+   2. [Explain how these variables restore the node to operational state]
+   3. [Note any approximations or limitations]
+
+5. EXAMPLE ANALYSES:
+
+   === STREAMING MEAN AGGREGATOR (1-day window) ===
+   Window: 86400 seconds
+
+   STATE VARIABLES TO PERSIST:
+   ---------------------------
+   running_sum: f64
+   - WHY: Contains the accumulated sum of all values in the window
+   - HOW: Mean = running_sum / count; we can immediately compute mean on next tick
+
+   count: u64
+   - WHY: Number of data points currently in the window
+   - HOW: Combined with sum, allows immediate mean calculation
+
+   last_timestamp: i64
+   - WHY: To know how much time has passed since last update
+   - HOW: Allows expiration logic to work correctly after restart
+
+   RECOVERY: Load sum, count, timestamp. On first tick after recovery, the mean
+   is immediately computable. We did NOT need to save any arrays.
+
+   === OHLC AGGREGATOR (1-hour bars) ===
+   Window: 3600 seconds per bar
+
+   STATE VARIABLES TO PERSIST:
+   ---------------------------
+   fifo_head: u64
+   - WHY: FIFO ring buffer head pointer for price window
+   - HOW: Required to maintain correct buffer traversal after recovery
+
+   fifo_tail: u64
+   - WHY: FIFO ring buffer tail pointer
+   - HOW: Determines where new entries are inserted
+
+   fifo_count: u64
+   - WHY: Number of valid entries in FIFO
+   - HOW: Tracks buffer utilization
+
+   next_identity: u64
+   - WHY: Monotonically increasing ID for entries
+   - HOW: Ensures IDs remain unique across restarts
+
+   max_head/max_tail/max_count: u64 (for high tracking deque)
+   min_head/min_tail/min_count: u64 (for low tracking deque)
+   - WHY: Monotonic deque state for O(1) high/low tracking
+   - HOW: Preserves efficient max/min tracking across window
+
+   first_event_ts: i64
+   - WHY: When first event was seen (for is_ready calculation)
+   - HOW: Determines if window has filled
+
+   is_ready: bool
+   - WHY: Whether aggregator has seen full window of data
+   - HOW: Avoids outputting incomplete data
+
+   ts_scaler: {mul, div, initialized}
+   - WHY: Timestamp normalization state
+   - HOW: Ensures consistent timestamp handling
+
+   fifo_entries: Vec<{id, price, key_ts}>
+   - WHY: Actual price data in the window
+   - HOW: The source data for OHLC calculation
+
+   max_ids/min_ids: Vec<u64>
+   - WHY: Monotonic deque contents for max/min tracking
+   - HOW: References into FIFO entries
+
+   RECOVERY: Load all FIFO state and deque pointers. The incomplete bar
+   continues accumulating. Completed bars are in the database.
+
+   === VWAP AGGREGATOR (1-day window) ===
+   Window: 86400 seconds
+
+   STATE VARIABLES TO PERSIST:
+   ---------------------------
+   fifo_head/fifo_tail/fifo_count/next_identity: u64
+   - WHY: FIFO buffer management
+   - HOW: Maintains sliding window of trades
+
+   sum_volume: f64
+   - WHY: Sum of all volumes in window
+   - HOW: Denominator for VWAP calculation
+
+   sum_dollar_volume: f64
+   - WHY: Sum of (price * volume) for all trades
+   - HOW: VWAP = sum_dollar_volume / sum_volume
+
+   first_event_ts: i64 / is_ready: bool
+   - WHY: Window readiness tracking
+   - HOW: Determines if full window populated
+
+   ts_scaler: {mul, div, initialized}
+   - WHY: Timestamp normalization
+   - HOW: Consistent timestamp handling
+
+   fifo_entries: Vec<{id, qty, notional, key_ts}>
+   - WHY: Trade data for window eviction
+   - HOW: Must subtract old values when they expire
+
+   RECOVERY: VWAP immediately computable as sum_dollar_volume / sum_volume.
+   FIFO contents enable correct eviction of old trades.
+
+   === FLOWS AGGREGATOR (with running moments) ===
+   Window: Variable
+
+   STATE VARIABLES TO PERSIST:
+   ---------------------------
+   volume_moments: {s1, s2, s3, s4, n}
+   - WHY: Running moments for volume statistics (mean, var, skew, kurtosis)
+   - HOW: Enables immediate statistical calculations
+
+   notional_moments: {s1, s2, s3, s4, n}
+   - WHY: Running moments for notional statistics
+   - HOW: Same as volume moments
+
+   fifo_entries: Vec<{identity, y, pv, key_ts}>
+   - WHY: Window contents for eviction
+   - HOW: Must subtract old values from moments when they expire
+
+   fifo_head/fifo_tail/fifo_count/next_identity: u64
+   - WHY: FIFO management
+   - HOW: Sliding window operation
+
+   RECOVERY: Running moments immediately available. Can continue
+   adding/removing values from sliding window.
+
+   === ONLINE SGD LINEAR REGRESSOR ===
+   Model State: Learned over potentially weeks/months of data
+
+   STATE VARIABLES TO PERSIST:
+   ---------------------------
+   weights: Vec<f64> (n_features)
+   - WHY: The learned model parameters
+   - HOW: These ARE the model - immediate prediction capability
+
+   bias: f64
+   - WHY: The intercept term
+   - HOW: Required for predictions
+
+   learning_rate: f64
+   - WHY: Current learning rate (may be scheduled/adaptive)
+   - HOW: Ensures learning continues at correct rate
+
+   n_samples_seen: u64
+   - WHY: For learning rate scheduling and diagnostics
+   - HOW: Many schedules depend on sample count
+
+   running_mean_x: Vec<f64> (if normalizing)
+   running_var_x: Vec<f64> (if normalizing)
+   - WHY: Feature normalization statistics
+   - HOW: Required for consistent feature scaling
+
+   RECOVERY: Model is immediately ready for prediction AND continued training.
+   All accumulated learning is preserved.
+
+C. RUST IMPLEMENTATION REQUIREMENTS
+
+1. BINARY FORMAT - Use compact binary serialization:
+
+   ```rust
+   /// Magic bytes for state files (8 bytes, unique per node type)
+   pub const STATE_MAGIC: &[u8; 8] = b"OHLCSTAT";
+
+   /// Current state format version
+   pub const STATE_VERSION: u32 = 1;
+   ```
+
+   Header format:
+   - Magic bytes (8 bytes) - Unique identifier for node type
+   - Version (u32) - State format version
+   - Configuration (window_ms, fifo_capacity, etc.)
+   - Per-symbol count (u32)
+   - Per-symbol data blocks
+
+2. ATOMIC WRITES are MANDATORY to prevent corruption:
+   - Write to a temporary file first: {state_file}.tmp
+   - Ensure write completes (flush)
+   - Atomically rename temp file to final file: std::fs::rename()
+   - This ensures readers never see partial/corrupted state
+
+   IMPLEMENTATION PATTERN:
+   ```rust
+   pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> Result<()> {
+       let path = path.as_ref();
+
+       // Create temp file in same directory for atomic rename
+       let tmp_path = path.with_extension("tmp");
+
+       let file = OpenOptions::new()
+           .write(true)
+           .create(true)
+           .truncate(true)
+           .open(&tmp_path)?;
+       let mut writer = BufWriter::new(file);
+
+       // Write magic and header
+       writer.write_all(STATE_MAGIC)?;
+       writer.write_all(&self.version.to_le_bytes())?;
+       // ... write all state ...
+
+       writer.flush()?;
+       drop(writer);
+
+       // Atomic rename
+       std::fs::rename(&tmp_path, path)?;
+
+       Ok(())
+   }
+   ```
+
+3. STATE FILE LOCATION:
+   a. Store in: state/{exchange}/{node_type}/{unique_identifier}.state
+   b. The unique_identifier MUST include ALL parameters that affect state structure:
+      - Symbol(s) involved
+      - Window size (in ms)
+      - SHM name (if applicable)
+      - Any other config that changes what's persisted
+
+   c. Examples:
+      - Single symbol aggregator: state/aster/mean_aggregator/BTCUSDT_86400000.state
+      - Multi-symbol with SHM name: state/aster/ohlc_aggregator/ohlc_feed_60000.state
+      - ML model: state/aster/sgd_regressor/alpha_model_BTCUSDT.state
+
+   d. PATH PATTERN DOCUMENTATION:
+      - Each node's docstring MUST specify its exact path pattern
+      - Include all variable components in the pattern description
+
+   e. COLLISION PREVENTION:
+      - Include enough parameters to guarantee uniqueness across ALL instances
+      - If two nodes could produce the same path, the identifier is insufficient
+      - When in doubt, include the SHM name as it's always unique
+
+   f. Create directories if they don't exist: std::fs::create_dir_all()
+   g. Use little-endian binary format for efficiency
+
+4. SERIALIZATION FORMAT:
+
+   Use manual binary serialization for performance and control:
+
+   ```rust
+   // Writing
+   writer.write_all(&value.to_le_bytes())?;
+
+   // Reading - use a helper macro
+   macro_rules! read_exact {
+       ($reader:expr, $len:expr) => {{
+           let mut buf = [0u8; $len];
+           $reader.read_exact(&mut buf)?;
+           buf
+       }};
+   }
+
+   let value = u64::from_le_bytes(read_exact!(reader, 8));
+   ```
+
+   - Use BufReader/BufWriter for efficiency
+   - Always use little-endian (to_le_bytes/from_le_bytes)
+   - ALWAYS include a version number in serialized state
+   - ALWAYS include a timestamp of when state was saved
+   - Length-prefix variable-length data (strings, arrays)
+
+5. THREAD SAFETY:
+   a. State saving must not corrupt computation
+   b. Options:
+      - Use a Mutex/RwLock around state during save
+      - Snapshot state first (clone), then save the snapshot
+      - For SHM-based producers: careful about memory ordering
+   c. Consider spawning a background thread for periodic saves
+
+6. MULTI-SYMBOL STATE DESIGN (CRITICAL):
+   For nodes that handle multiple symbols, state MUST be saved on a PER-SYMBOL basis
+   using symbol names as keys, NOT as indexed arrays.
+
+   a. WHY SYMBOL-KEYED (not indexed):
+      - Add symbol -> Existing symbols keep their state
+      - Remove symbol -> Remaining symbols keep their state
+      - Change order -> No problem (order doesn't matter)
+      - Data agnostic -> Load only what matches
+
+   b. CORRECT APPROACH (Rust implementation):
+      ```rust
+      #[derive(Debug, Clone)]
+      pub struct SymbolState {
+          pub symbol: String,
+          // ... per-symbol state fields
+      }
+
+      #[derive(Debug, Clone)]
+      pub struct AggregatorState {
+          pub version: u32,
+          pub timestamp: i64,
+          pub window_ms: i64,
+          // ... global config
+          pub symbol_states: Vec<SymbolState>,  // Keyed by symbol name
+      }
+      ```
+
+      Binary format writes symbol name before each symbol's data:
+      ```rust
+      // Write symbol name (length-prefixed)
+      let name_bytes = sym_state.symbol.as_bytes();
+      let name_len = name_bytes.len() as u32;
+      writer.write_all(&name_len.to_le_bytes())?;
+      writer.write_all(name_bytes)?;
+      // ... write per-symbol state
+      ```
+
+   c. LOADING BEHAVIOR:
+      - For each symbol in current config:
+        - If symbol exists in saved state AND config matches -> load it
+        - If symbol not in saved state -> start fresh for that symbol
+      - Symbols in saved state but not in current config -> ignore
+      - Log which symbols were loaded vs started fresh
+
+D. RECOVERY PROCESS
+
+0. RECOVERY CONTROL PARAMETER:
+   a. All stateful nodes MUST have a parameter: recover_state_on_init (default: false)
+   b. When false: Node starts fresh, does not attempt to load state
+   c. When true: Node attempts to load state from the deterministic path
+   d. Rationale: Tests must be deterministic and not affected by leftover state files
+   e. Production graphs explicitly enable recovery; tests use default (false)
+   f. STATE OVERWRITE BEHAVIOR: Background saving still runs when recover_state_on_init=false.
+      This means old state files are naturally overwritten by new fresh state.
+
+   IMPLEMENTATION PATTERN:
+   ```rust
+   pub struct AggregatorConfig {
+       pub recover_state_on_init: bool,  // Default: false
+       // ... other config
+   }
+
+   impl Default for AggregatorConfig {
+       fn default() -> Self {
+           Self {
+               recover_state_on_init: false,
+               // ...
+           }
+       }
+   }
+   ```
+
+1. On node initialization, BEFORE starting computation (when recover_state_on_init=true):
+   a. Check if state file exists at the deterministic path
+   b. If exists: load and validate state
+   c. If valid: restore state variables
+   d. If invalid or missing: start from zero (log a warning using tracing::warn!)
+
+2. STATE VALIDATION must check:
+   a. Magic bytes match expected (reject if wrong)
+   b. Version compatibility (reject incompatible versions)
+   c. Timestamp reasonableness (not from far future)
+   d. Data integrity (no NaN/Inf where unexpected)
+   e. Config match (window_ms, fifo_capacity should match)
+
+   ```rust
+   pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
+       // ... read file ...
+
+       // Verify magic
+       let magic = read_exact!(reader, 8);
+       if &magic != STATE_MAGIC {
+           return Err(Error::InvalidStateMagic {
+               expected: *STATE_MAGIC,
+               actual: magic,
+           });
+       }
+
+       // Check version
+       let version = u32::from_le_bytes(read_exact!(reader, 4));
+       if version != STATE_VERSION {
+           return Err(Error::IncompatibleVersion {
+               expected: STATE_VERSION,
+               actual: version,
+           });
+       }
+
+       // ... load rest of state
+   }
+   ```
+
+3. STALENESS HANDLING:
+   a. Check how old the saved state is
+   b. For some nodes, very stale state should be discarded
+   c. Example: a 1-hour aggregator with 2-day-old state should probably reset
+   d. ML models can usually use older state (better than nothing)
+
+4. RECOVERY LOGGING (use tracing crate):
+   ```rust
+   use tracing::{info, warn};
+
+   // On successful load
+   info!(
+       state_file = %path.display(),
+       state_age_secs = age_seconds,
+       symbols_loaded = loaded_count,
+       "Loaded state from file"
+   );
+
+   // On rejection
+   warn!(
+       reason = %reason,
+       "State rejected, starting fresh"
+   );
+   ```
+
+E. ERROR HANDLING
+
+Define specific error types for state operations:
+
+```rust
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum StateError {
+    #[error("Invalid state file magic: expected {expected:?}, got {actual:?}")]
+    InvalidStateMagic {
+        expected: [u8; 8],
+        actual: [u8; 8],
+    },
+
+    #[error("Incompatible state version: expected {expected}, got {actual}")]
+    IncompatibleVersion {
+        expected: u32,
+        actual: u32,
+    },
+
+    #[error("State parse error: {0}")]
+    StateParseError(String),
+
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("Config mismatch: {field} differs (expected {expected}, got {actual})")]
+    ConfigMismatch {
+        field: String,
+        expected: String,
+        actual: String,
+    },
+}
+```
+
+F. GRACEFUL SHUTDOWN
+
+1. Nodes SHOULD handle SIGTERM and SIGINT for graceful shutdown (if applicable)
+2. On shutdown signal:
+   a. Stop accepting new data
+   b. Save final state
+   c. Exit cleanly
+
+3. In Rust, use signal handling via ctrlc crate or tokio::signal:
+   ```rust
+   use std::sync::atomic::{AtomicBool, Ordering};
+   use std::sync::Arc;
+
+   let shutdown = Arc::new(AtomicBool::new(false));
+   let shutdown_clone = shutdown.clone();
+
+   ctrlc::set_handler(move || {
+       shutdown_clone.store(true, Ordering::SeqCst);
+   })?;
+
+   // In main loop
+   while !shutdown.load(Ordering::Relaxed) {
+       // Process data
+   }
+
+   // Final save before exit
+   state.save_to_file(&state_path)?;
+   ```
+
+G. TESTING REQUIREMENTS
+
+1. COMPREHENSIVE TEST CHECKLIST - Every stateful node MUST have tests for:
+
+   BASIC STATE OPERATIONS:
+   [ ] test_save_state_creates_file
+   [ ] test_save_state_contains_valid_data (inspect file contents)
+   [ ] test_load_nonexistent_state_returns_error
+
+   RECOVERY CORRECTNESS:
+   [ ] test_recovery_restores_state_correctly (verify internal state)
+   [ ] test_recovery_produces_same_results (compare outputs)
+   [ ] test_recovered_producer_continues_computation_correctly
+
+   VALIDATION AND REJECTION:
+   [ ] test_invalid_magic_returns_error
+   [ ] test_incompatible_version_returns_error
+   [ ] test_corrupted_state_file_returns_error
+   [ ] test_config_mismatch_detected (window_ms, capacity)
+
+   ATOMIC WRITES:
+   [ ] test_atomic_write_temp_file_cleaned_on_success
+   [ ] test_partial_write_does_not_corrupt_existing_state
+
+   MULTI-SYMBOL SPECIFIC (if applicable):
+   [ ] test_state_persistence_with_multiple_symbols
+   [ ] test_symbol_order_independence
+   [ ] test_add_symbol_preserves_existing_state
+   [ ] test_remove_symbol_preserves_remaining_state
+
+2. MINIMUM TEST COUNT:
+   - Single-symbol nodes: ~12 tests
+   - Multi-symbol nodes: ~16 tests
+   - ML models: ~18+ tests (include optimizer state tests)
+
+3. TEST PATTERN - Recovery Correctness:
+   ```rust
+   #[test]
+   fn test_state_recovery_produces_same_result() {
+       let state_path = "/tmp/test_state_recovery.bin";
+
+       // Create node, feed it data
+       let mut state1 = AggregatorState::new(86400000, 1024, 4096);
+       // ... populate state with test data ...
+
+       // Save state
+       state1.save_to_file(state_path).unwrap();
+       let result_before = compute_result(&state1);
+
+       // Load state into new instance
+       let state2 = AggregatorState::load_from_file(state_path).unwrap();
+       let result_after = compute_result(&state2);
+
+       // Results must match
+       assert_eq!(result_before, result_after);
+
+       // Cleanup
+       std::fs::remove_file(state_path).ok();
+   }
+   ```
+
+4. TEST PATTERN - Invalid Magic:
+   ```rust
+   #[test]
+   fn test_invalid_magic() {
+       let state_path = "/tmp/test_invalid_magic.bin";
+
+       // Write invalid magic
+       let mut file = File::create(state_path).unwrap();
+       file.write_all(b"BADMAGIC").unwrap();
+       drop(file);
+
+       let result = AggregatorState::load_from_file(state_path);
+       assert!(matches!(
+           result,
+           Err(Error::InvalidStateMagic { .. })
+       ));
+
+       std::fs::remove_file(state_path).ok();
+   }
+   ```
+
+H. RUST-SPECIFIC IMPLEMENTATION GOTCHAS
+
+1. BUFFERED I/O:
+   - ALWAYS use BufReader/BufWriter for file I/O
+   - Raw File reads are extremely slow for multiple small reads
+   - Flush BufWriter before dropping or renaming
+
+   ```rust
+   let mut writer = BufWriter::new(file);
+   // ... write data ...
+   writer.flush()?;  // IMPORTANT: flush before drop
+   drop(writer);     // Explicitly drop to release file handle
+   std::fs::rename(&tmp_path, path)?;
+   ```
+
+2. ENDIANNESS:
+   - ALWAYS use to_le_bytes() and from_le_bytes()
+   - Never assume native endianness
+   - This ensures state files are portable
+
+3. STRING SERIALIZATION:
+   - Length-prefix strings with u32 length
+   - Use as_bytes() for writing, String::from_utf8() for reading
+   - Handle UTF-8 errors gracefully
+
+   ```rust
+   // Writing
+   let name_bytes = symbol.as_bytes();
+   let name_len = name_bytes.len() as u32;
+   writer.write_all(&name_len.to_le_bytes())?;
+   writer.write_all(name_bytes)?;
+
+   // Reading
+   let name_len = u32::from_le_bytes(read_exact!(reader, 4)) as usize;
+   let mut name_buf = vec![0u8; name_len];
+   reader.read_exact(&mut name_buf)?;
+   let symbol = String::from_utf8(name_buf)
+       .map_err(|_| Error::StateParseError("Invalid UTF-8".to_string()))?;
+   ```
+
+4. FLOAT SERIALIZATION:
+   - f64::to_le_bytes() and f64::from_le_bytes() preserve exact bit patterns
+   - NaN and Infinity are preserved correctly
+   - Consider validating floats on load (reject NaN where unexpected)
+
+5. BOOLEAN SERIALIZATION:
+   - Use single byte: 1 for true, 0 for false
+   - When reading: `!= 0` is more robust than `== 1`
+
+   ```rust
+   // Writing
+   writer.write_all(&[if value { 1u8 } else { 0u8 }])?;
+
+   // Reading
+   let value = read_exact!(reader, 1)[0] != 0;
+   ```
+
+6. HELPER MACRO FOR READING:
+   ```rust
+   macro_rules! read_exact {
+       ($reader:expr, $len:expr) => {{
+           let mut buf = [0u8; $len];
+           $reader.read_exact(&mut buf)?;
+           buf
+       }};
+   }
+   ```
+
+7. FILE HANDLE CLEANUP:
+   - Use drop(writer) before std::fs::rename()
+   - Rust's RAII handles cleanup, but explicit drop makes intent clear
+   - On Windows, files cannot be renamed while open
+
+8. TEMPORARY FILE NAMING:
+   - Use .with_extension("tmp") for temp files
+   - Put temp file in SAME directory as final file (required for atomic rename)
+   - Different filesystems cannot be atomically renamed
+
+9. DIRECTORY CREATION:
+   ```rust
+   use std::fs;
+   use std::path::Path;
+
+   fn ensure_parent_dir(path: &Path) -> std::io::Result<()> {
+       if let Some(parent) = path.parent() {
+           fs::create_dir_all(parent)?;
+       }
+       Ok(())
+   }
+   ```
+
+10. ERROR PROPAGATION:
+    - Use thiserror for error types
+    - Use ? operator for clean propagation
+    - Map io::Error to your error type with #[from]
+
+I. MODULE STRUCTURE PATTERN
+
+Each aggregator with state persistence should have a state.rs module:
+
+```
+aggregators/
+  ohlc_aggregator/
+    mod.rs
+    producer.rs
+    consumer.rs
+    state.rs      <-- State persistence
+    error.rs      <-- Include state-related errors
+    ...
+```
+
+The state.rs module should contain:
+- STATE_MAGIC constant
+- STATE_VERSION constant
+- State structs (SymbolState, AggregatorState)
+- save_to_file() method
+- load_from_file() method
+- Unit tests for serialization/deserialization
+
+J. DO NOT
+1. Do NOT save derived values that can be recomputed from other saved state
+2. Do NOT save data that is already in the database (completed bars, logged trades)
+3. Do NOT use non-atomic writes (no direct write to final file)
+4. Do NOT skip saving optimizer state for ML models (causes training disruption)
+5. Do NOT load state without validation
+6. Do NOT use text formats (JSON/TOML) for large numerical arrays - use binary
+7. Do NOT use serde for hot-path state if performance matters (manual is faster)
+8. Do NOT forget to flush BufWriter before renaming
+9. Do NOT assume system endianness - always use explicit le_bytes
+
+K. CHECKLIST BEFORE IMPLEMENTATION
+[ ] Analyzed exactly which variables need to be saved
+[ ] Documented WHY each variable is saved
+[ ] Documented HOW recovery works
+[ ] Defined the exact state file path pattern (with collision prevention)
+[ ] Implemented recover_state_on_init parameter (default: false)
+[ ] Implemented atomic writes (temp file + rename)
+[ ] Implemented magic bytes and version checking
+[ ] Implemented config validation on load
+[ ] Implemented state validation on load
+[ ] Written comprehensive tests for save/load/recovery
+[ ] Added version notes and documentation
+[ ] Tested that recovered node produces identical results
+[ ] Used BufReader/BufWriter for all file I/O
+[ ] Used little-endian for all numeric serialization
+
+ACKNOWLEDGE THAT YOU HAVE READ EVERY LINE BY REPLYING:
+"I HAVE READ EVERY LINE OF THE STATE PERSISTENCE INSTRUCTIONS AND PLEDGE TO FOLLOW THEM."
+ALSO, LIST THE STATE VARIABLES YOU PLAN TO PERSIST AND YOUR ANALYSIS (WHY/HOW) FOR EACH.

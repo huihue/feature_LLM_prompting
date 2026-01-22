@@ -1,0 +1,1318 @@
+READ EVERY LINE AND ACKNOWLEDGE
+
+================================================================================
+CLEAN CODE INSTRUCTIONS FOR AI AGENTS - RUST EDITION
+================================================================================
+Version: 1.0
+Date: 2025-12-08
+Purpose: Guidelines for writing and maintaining exceptionally clean,
+         performant, and consistent Rust code in high-frequency trading systems
+
+================================================================================
+CORE PHILOSOPHY
+================================================================================
+
+1. Code is read 10x more than it is written - optimize for the reader
+2. Less code is better than more code, but clarity trumps brevity
+3. The best code documents itself through structure and naming
+4. Performance is NON-NEGOTIABLE - this is an HFT system with sub-microsecond targets
+5. Consistency enables velocity - make the codebase feel like one author wrote it
+6. Improvement is continuous - every touch should leave code better
+7. Zero-cost abstractions - use Rust's type system to prevent errors at compile time
+
+================================================================================
+A. NAMING: THE FOUNDATION OF READABLE CODE
+================================================================================
+
+PRINCIPLES:
+
+1. Names must communicate intent WITHOUT requiring context:
+   - A reader should understand purpose without seeing surrounding code
+   - If you need a comment to explain a variable, the name is wrong
+
+2. Prefer verbose, descriptive names over abbreviations:
+   BAD:  ts, amt, cb, tmp, ret, buf
+   GOOD: timestamp_ns, order_quantity, on_fill_callback, temp_buffer,
+         result, message_buffer
+
+3. Names should be pronounceable and searchable:
+   BAD:  DEWC_A, genymdhms, pcqm
+   GOOD: daily_exchange_weighted_close, generate_timestamp,
+         per_client_queue_manager
+
+4. Use domain terminology consistently:
+   - If "orderbook" is used, never use "order_book" or "ob"
+   - If "bid" is used, never use "buy" interchangeably
+   - Create a terminology glossary if needed
+
+5. Name length should match scope:
+   - Loop counters (i, j) acceptable in 3-5 line loops
+   - Struct fields and module-level items must be descriptive
+   - The larger the scope, the more descriptive the name
+
+6. Avoid misleading names:
+   - Don't call a Vec "accounts_map"
+   - Don't call a f64 "count"
+   - Update names when purpose changes (stale names cause bugs)
+
+NAMING PATTERNS BY TYPE:
+
+Variables:
+- Use nouns that describe what the value represents
+- Include units in names when applicable: delay_ms, price_ticks, size_bytes
+- Use is_, has_, can_, should_ prefixes for booleans: is_connected, has_position
+
+Functions/Methods:
+- Use verbs that describe the action: calculate_pnl(), validate_order()
+- Command functions should be imperative: send_order(), update_position()
+- Query functions should describe return: get_best_bid(), find_symbol()
+- Avoid generic names: process(), handle(), do_work()
+- Consuming functions: into_inner(), into_vec()
+- Borrowing functions: as_ref(), as_mut()
+
+Structs/Enums:
+- Use nouns that describe the entity: OrderBook, ExecutionManager
+- Avoid suffixes that add no meaning: OrderBookManager, OrderBookHandler
+- Name should indicate single responsibility
+- Enum variants use PascalCase: OrderSide::Buy, OrderSide::Sell
+
+Constants:
+- UPPER_CASE_WITH_UNDERSCORES: MAX_RETRY_COUNT, DEFAULT_TIMEOUT_MS
+- Group related constants with common prefixes
+
+Lifetimes:
+- Use descriptive names when meaning isn't obvious: 'data, 'msg, 'cache
+- Single letters acceptable for simple cases: 'a, 'b
+- Avoid 'static unless truly necessary
+
+Type Parameters:
+- Single uppercase letter for simple generics: T, E, K, V
+- Descriptive names for complex bounds: TConsumer, TStorage
+
+RUST-SPECIFIC NAMING:
+
+Modules:
+- snake_case: data_etl, order_book, execution_manager
+- Match file/directory name exactly
+
+Traits:
+- Descriptive capabilities: Consumer, Producer, Serializable
+- Adjective form with -able/-ible: Cloneable, Debuggable
+
+EXAMPLES:
+
+BAD:
+    fn proc(d: &[u8], t: i64) -> Vec<f64> {
+        let mut r = Vec::new();
+        for x in d {
+            if x.ts > t {
+                r.push(x.v);
+            }
+        }
+        r
+    }
+
+GOOD:
+    fn filter_values_after_timestamp(
+        data_points: &[DataPoint],
+        cutoff_timestamp_ns: i64,
+    ) -> Vec<f64> {
+        data_points
+            .iter()
+            .filter(|point| point.timestamp_ns > cutoff_timestamp_ns)
+            .map(|point| point.value)
+            .collect()
+    }
+
+================================================================================
+B. COMPLEXITY REDUCTION: LESS IS MORE
+================================================================================
+
+TARGET METRICS:
+- Function cyclomatic complexity: ≤ 10 (ideally ≤ 5)
+- Function length: ≤ 40 lines (ideally ≤ 20)
+- Nesting depth: ≤ 3 levels (ideally ≤ 2)
+- Parameters per function: ≤ 5 (ideally ≤ 3)
+
+TECHNIQUES:
+
+1. Extract smaller functions aggressively:
+   - Each function should do ONE thing
+   - If you can name what a block does, extract it
+   - Prefer many small functions over few large ones
+
+   BAD:
+       fn process_order(&mut self, order: Order) -> Result<(), Error> {
+           // validate
+           if order.price <= 0.0 {
+               return Err(Error::InvalidPrice);
+           }
+           if order.quantity <= 0.0 {
+               return Err(Error::InvalidQuantity);
+           }
+           if !self.valid_symbols.contains(&order.symbol) {
+               return Err(Error::InvalidSymbol);
+           }
+           // calculate fees
+           let base_fee = order.quantity * 0.001;
+           let fee = if order.is_maker {
+               base_fee * 0.8
+           } else {
+               base_fee
+           };
+           // execute
+           ...
+       }
+
+   GOOD:
+       fn process_order(&mut self, order: Order) -> Result<(), Error> {
+           self.validate_order(&order)?;
+           let fee = self.calculate_order_fee(&order);
+           self.execute_order(order, fee)
+       }
+
+       fn validate_order(&self, order: &Order) -> Result<(), Error> {
+           if order.price <= 0.0 {
+               return Err(Error::InvalidPrice);
+           }
+           if order.quantity <= 0.0 {
+               return Err(Error::InvalidQuantity);
+           }
+           if !self.valid_symbols.contains(&order.symbol) {
+               return Err(Error::InvalidSymbol);
+           }
+           Ok(())
+       }
+
+2. Use early returns to reduce nesting:
+   BAD:
+       fn process(&self, data: Option<&[u8]>) {
+           if let Some(data) = data {
+               if !data.is_empty() {
+                   if data[0].is_valid {
+                       // actual work here
+                   }
+               }
+           }
+       }
+
+   GOOD:
+       fn process(&self, data: Option<&[u8]>) {
+           let Some(data) = data else { return };
+           if data.is_empty() {
+               return;
+           }
+           if !data[0].is_valid {
+               return;
+           }
+           // actual work here
+       }
+
+3. Replace conditionals with match expressions or lookup tables:
+   BAD:
+       if exchange == "aster" {
+           AsterOrderbook::new()
+       } else if exchange == "binance" {
+           BinanceOrderbook::new()
+       } else if exchange == "okx" {
+           OkxOrderbook::new()
+       } else {
+           panic!("Unknown exchange");
+       }
+
+   GOOD (with enum):
+       match exchange {
+           Exchange::Aster => AsterOrderbook::new(),
+           Exchange::Binance => BinanceOrderbook::new(),
+           Exchange::Okx => OkxOrderbook::new(),
+       }
+
+   GOOD (with static map for string keys):
+       type OrderbookFactory = fn() -> Box<dyn Orderbook>;
+
+       static ORDERBOOK_FACTORIES: Lazy<HashMap<&str, OrderbookFactory>> = Lazy::new(|| {
+           let mut m = HashMap::new();
+           m.insert("aster", AsterOrderbook::new as OrderbookFactory);
+           m.insert("binance", BinanceOrderbook::new as OrderbookFactory);
+           m.insert("okx", OkxOrderbook::new as OrderbookFactory);
+           m
+       });
+
+       ORDERBOOK_FACTORIES.get(exchange).map(|f| f())
+
+4. Use the type system to eliminate invalid states:
+   BAD:
+       struct Order {
+           id: Option<u64>,  // Some if submitted, None if not
+           status: OrderStatus,  // Must keep in sync with id
+       }
+
+   GOOD:
+       enum Order {
+           Draft { /* fields */ },
+           Submitted { id: u64, /* fields */ },
+           Filled { id: u64, /* fields */ },
+       }
+
+5. Leverage iterators instead of manual loops:
+   BAD:
+       let mut total = 0.0;
+       for trade in trades {
+           if trade.symbol == symbol {
+               total += trade.quantity;
+           }
+       }
+
+   GOOD:
+       let total: f64 = trades
+           .iter()
+           .filter(|t| t.symbol == symbol)
+           .map(|t| t.quantity)
+           .sum();
+
+6. Use combinators to flatten nested Options/Results:
+   BAD:
+       fn get_price(&self, symbol: &str) -> Option<f64> {
+           if let Some(orderbook) = self.orderbooks.get(symbol) {
+               if let Some(best_bid) = orderbook.best_bid() {
+                   return Some(best_bid.price);
+               }
+           }
+           None
+       }
+
+   GOOD:
+       fn get_price(&self, symbol: &str) -> Option<f64> {
+           self.orderbooks
+               .get(symbol)
+               .and_then(|ob| ob.best_bid())
+               .map(|bid| bid.price)
+       }
+
+DECISION TREE FOR COMPLEXITY:
+
+When you see complex code:
+└─> Can it be split into smaller functions?
+    └─> YES: Extract functions with descriptive names
+└─> Are there deep nested conditions?
+    └─> YES: Use early returns or guard clauses
+└─> Are there long if-else chains?
+    └─> YES: Use match expressions or lookup tables
+└─> Can the type system prevent invalid states?
+    └─> YES: Use enums and the type system
+└─> Is there duplicate logic?
+    └─> YES: Extract to shared function (see Section C)
+
+================================================================================
+C. CODE REUSE: DRY WITH WISDOM
+================================================================================
+
+THE DRY PRINCIPLE:
+"Every piece of knowledge must have a single, unambiguous, authoritative
+representation within a system." - Andy Hunt & Dave Thomas
+
+WHEN TO APPLY DRY:
+
+1. Three Strikes Rule:
+   - First instance: Just write it
+   - Second instance: Note the duplication, consider refactoring
+   - Third instance: MUST refactor - you now have enough context
+
+2. Ask yourself before abstracting:
+   - Is this TRULY the same knowledge, or just coincidentally similar?
+   - Will these pieces evolve together or independently?
+   - Does the abstraction make code clearer or more confusing?
+
+DANGER: WRONG ABSTRACTION
+
+"Duplication is far cheaper than the wrong abstraction" - Sandi Metz
+
+Signs of wrong abstraction:
+- Abstraction has many generic parameters to handle "variations"
+- Abstraction uses conditionals to branch for different cases
+- Changes to one use case break others
+
+When you find wrong abstraction:
+1. Inline the abstraction back to call sites
+2. Live with duplication until pattern is clear
+3. Re-abstract with better understanding
+
+PATTERNS FOR REUSE IN RUST:
+
+1. Generic functions for common operations:
+   - Use trait bounds to constrain types
+   - Zero-cost abstraction - no runtime overhead
+
+2. Traits for shared behavior:
+   - Define common interface
+   - Implement for multiple types
+   - Use trait objects (dyn Trait) when dynamic dispatch needed
+
+3. Macros for code generation:
+   - Declarative macros (macro_rules!) for repetitive patterns
+   - Procedural macros for complex transformations
+   - WARNING: Macros add complexity - use sparingly
+
+4. Extension traits for adding methods:
+   - Extend existing types without modification
+   - Keep related functionality grouped
+
+REFACTORING DUPLICATION:
+
+Step 1: Identify the duplicated BEHAVIOR (not just similar-looking code)
+Step 2: Extract to a well-named function, trait, or generic
+Step 3: Replace all instances with calls to the new abstraction
+Step 4: Run tests to verify behavior preserved
+Step 5: Simplify the abstraction if possible
+
+EXAMPLE:
+
+BAD (duplication):
+    impl AsterConsumer {
+        fn read_header(&self) -> Result<Header, Error> {
+            let ptr = self.shm_ptr as *const u8;
+            unsafe {
+                let magic = std::ptr::read(ptr as *const [u8; 8]);
+                if magic != ASTER_MAGIC {
+                    return Err(Error::InvalidMagic);
+                }
+                Ok(Header { magic, ... })
+            }
+        }
+    }
+
+    impl BinanceConsumer {
+        fn read_header(&self) -> Result<Header, Error> {
+            let ptr = self.shm_ptr as *const u8;
+            unsafe {
+                let magic = std::ptr::read(ptr as *const [u8; 8]);
+                if magic != BINANCE_MAGIC {
+                    return Err(Error::InvalidMagic);
+                }
+                Ok(Header { magic, ... })
+            }
+        }
+    }
+
+GOOD (extracted):
+    trait ShmConsumer {
+        fn magic_bytes(&self) -> [u8; 8];
+        fn shm_ptr(&self) -> *const u8;
+
+        fn read_header(&self) -> Result<Header, Error> {
+            let ptr = self.shm_ptr();
+            unsafe {
+                let magic = std::ptr::read(ptr as *const [u8; 8]);
+                if magic != self.magic_bytes() {
+                    return Err(Error::InvalidMagic);
+                }
+                Ok(Header { magic, ... })
+            }
+        }
+    }
+
+    impl ShmConsumer for AsterConsumer {
+        fn magic_bytes(&self) -> [u8; 8] { ASTER_MAGIC }
+        fn shm_ptr(&self) -> *const u8 { self.shm_ptr }
+    }
+
+================================================================================
+D. PERFORMANCE: ZERO-ALLOCATION, CACHE-FRIENDLY, LOCK-FREE
+================================================================================
+
+PRIORITY ORDER (FOR HFT SYSTEMS):
+
+1. Zero allocations in hot paths (MANDATORY)
+2. Cache-friendly memory layouts (Structure-of-Arrays)
+3. Lock-free synchronization (atomics, not mutexes)
+4. Correct algorithm (O(n) vs O(n²))
+5. Appropriate data structure (HashMap vs Vec for lookups)
+6. Micro-optimizations (only when profiler identifies hotspots)
+
+ZERO-ALLOCATION MANDATE:
+
+Hot paths MUST NOT allocate. Pre-allocate buffers and reuse:
+
+BAD:
+    fn process(&self, data: &[u8]) {
+        let buffer = Vec::from(data);  // ALLOCATION IN HOT PATH!
+        // process buffer
+    }
+
+GOOD:
+    struct Processor {
+        buffer: Vec<u8>,  // Pre-allocated at construction
+    }
+
+    impl Processor {
+        fn process(&mut self, data: &[u8]) {
+            self.buffer.clear();  // Reuse, don't reallocate
+            self.buffer.extend_from_slice(data);
+            // process buffer
+        }
+    }
+
+CACHE-FRIENDLY MEMORY LAYOUTS:
+
+Use Structure-of-Arrays (SoA) over Array-of-Structures (AoS):
+
+BAD (AoS - poor cache locality):
+    struct Trade {
+        price: f64,
+        quantity: f64,
+        timestamp: i64,
+    }
+    let trades: Vec<Trade>;  // Fields interleaved
+
+GOOD (SoA - excellent cache locality):
+    struct Trades {
+        prices: Vec<f64>,      // Contiguous prices
+        quantities: Vec<f64>,  // Contiguous quantities
+        timestamps: Vec<i64>,  // Contiguous timestamps
+        len: usize,
+    }
+
+LOCK-FREE SYNCHRONIZATION:
+
+Use atomics instead of mutexes:
+
+BAD:
+    struct RingBuffer {
+        producer_cursor: Mutex<i64>,  // Lock contention!
+        consumer_cursor: Mutex<i64>,
+    }
+
+GOOD:
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct RingBuffer {
+        producer_cursor: AtomicI64,  // Lock-free
+        consumer_cursor: AtomicI64,
+    }
+
+    impl RingBuffer {
+        fn publish(&self, slot: i64) {
+            self.producer_cursor.store(slot, Ordering::Release);
+        }
+
+        fn read_producer_cursor(&self) -> i64 {
+            self.producer_cursor.load(Ordering::Acquire)
+        }
+    }
+
+MEMORY ORDERING GUIDE:
+- Relaxed: No synchronization (statistics/counters)
+- Acquire: Reading cursors that guard data
+- Release: Publishing data
+- SeqCst: Avoid unless necessary (expensive)
+
+ALGORITHM SELECTION CHECKLIST:
+
+Before writing any loop or data processing:
+[ ] What is the expected input size?
+[ ] What is the required time complexity?
+[ ] What is the acceptable space complexity?
+[ ] Is there a standard algorithm for this problem?
+[ ] Can I trade space for time (or vice versa)?
+
+COMMON COMPLEXITY IMPROVEMENTS:
+
+O(n²) → O(n log n):
+- Nested loop comparison → Sort then scan
+- Finding duplicates → Use HashSet
+
+O(n) → O(log n):
+- Linear search → Binary search (sorted data)
+- Sequential access → BTreeMap
+
+O(n) → O(1):
+- Repeated calculation → Cache result or use lazy_static
+- Vec membership check → HashSet lookup
+
+DATA STRUCTURE SELECTION:
+
+For lookups by key:
+- Use HashMap: O(1) average lookup
+- NOT Vec linear search: O(n) lookup
+
+For ordered iteration:
+- Use Vec or array
+- NOT HashMap (unordered)
+
+For membership testing:
+- Use HashSet: O(1) average
+- NOT Vec: O(n)
+
+For priority access:
+- Use BinaryHeap: O(log n) insert/extract
+- NOT sorted Vec: O(n) insert
+
+For sequential ring buffer access:
+- Use power-of-2 capacity with bitwise mask
+- Store cursor as AtomicI64
+
+PROFILING BEFORE OPTIMIZING:
+
+1. Use criterion for benchmarking
+2. Use perf/flamegraph for CPU profiling
+3. Use valgrind/heaptrack for memory profiling
+4. Only optimize code that actually runs frequently
+5. Measure before and after every change
+
+EXAMPLE:
+
+BAD (O(n²) with allocations):
+    fn find_common_symbols(list1: &[String], list2: &[String]) -> Vec<String> {
+        let mut common = Vec::new();
+        for sym1 in list1 {
+            for sym2 in list2 {
+                if sym1 == sym2 {
+                    common.push(sym1.clone());  // Allocation!
+                }
+            }
+        }
+        common
+    }
+
+GOOD (O(n) with borrowing):
+    fn find_common_symbols<'a>(
+        list1: &'a [String],
+        list2: &'a [String],
+    ) -> Vec<&'a str> {
+        let set1: HashSet<&str> = list1.iter().map(|s| s.as_str()).collect();
+        list2
+            .iter()
+            .filter(|s| set1.contains(s.as_str()))
+            .map(|s| s.as_str())
+            .collect()
+    }
+
+================================================================================
+E. CONTINUOUS IMPROVEMENT: EVERY TOUCH LEAVES CODE BETTER
+================================================================================
+
+THE BOY SCOUT RULE:
+"Leave the campground cleaner than you found it."
+
+Every time you read or modify code, look for opportunities to:
+- Improve variable names
+- Extract functions
+- Reduce complexity
+- Remove duplication
+- Add missing documentation
+- Improve type safety
+
+OPPORTUNISTIC REFACTORING:
+
+When reading code to understand it:
+[ ] Are names clear? Rename if not.
+[ ] Is logic overly complex? Simplify.
+[ ] Is there duplication? Extract.
+[ ] Is performance optimal? Improve algorithm.
+[ ] Can the type system prevent errors? Add types/enums.
+
+When fixing a bug:
+[ ] Why did this bug exist? Improve clarity.
+[ ] Could this bug exist elsewhere? Unify pattern.
+[ ] What made it hard to find? Improve structure.
+[ ] Can the type system prevent this? Add compile-time checks.
+
+When adding a feature:
+[ ] Does new code follow existing patterns? Ensure consistency.
+[ ] Does existing code need updating for new patterns? Migrate.
+[ ] Can new code be simpler? Iterate on design.
+
+REFACTORING SAFETY:
+
+1. Always have tests before refactoring
+2. Make one type of change at a time
+3. Run tests after each change (cargo test)
+4. Run clippy after changes (cargo clippy)
+5. Commit frequently with clear messages
+
+INCREMENTAL IMPROVEMENT:
+
+Do NOT attempt large rewrites. Instead:
+- Small, safe changes that improve specific aspects
+- Accumulate improvements over time
+- Track patterns that need attention in tech debt list
+
+================================================================================
+F. DEPENDENCY IMPACT ANALYSIS: HUNT DOWN ALL AFFECTED CODE
+================================================================================
+
+THE CRITICAL QUESTION:
+"WHERE would this change impact the rest of the system?"
+
+Ask this question for EVERY change, no matter how small. Bugs are most often
+introduced when changes affect code dependencies that were not updated.
+
+WHY THIS MATTERS:
+
+1. Code is interconnected - changing one thing affects many others
+2. Assumptions are embedded throughout the codebase
+3. Tests may not cover all integration points
+4. Silent failures are worse than loud failures
+5. Rust's type system helps but doesn't catch all semantic changes
+
+SYSTEMATIC DEPENDENCY HUNTING:
+
+For EVERY change you make:
+
+1. Search for all usages:
+   - Function calls: Who calls this function?
+   - Struct instantiation: Who creates instances of this struct?
+   - Trait implementations: Who uses this trait?
+   - Type aliases: Who references this type?
+   - Use Grep tool to find all references
+
+2. Check all callers and dependents:
+   - Do they still pass correct arguments?
+   - Do they still handle return values correctly?
+   - Do they rely on side effects that changed?
+   - Do they make assumptions about behavior?
+
+3. Verify interface contracts:
+   - Parameter types and counts
+   - Return value types and meanings
+   - Error types and conditions (Result<T, E>)
+   - Side effects and state changes
+   - Lifetime constraints
+
+4. Update ALL affected code:
+   - Don't just find dependencies - FIX them
+   - Propagate changes through the entire dependency chain
+   - A change is incomplete until all dependents are updated
+   - Let the compiler help - fix all compilation errors
+
+TOOLS FOR FINDING DEPENDENCIES:
+
+In this codebase:
+- Use Grep to search for function/struct/trait names
+- Check for imports: "use crate::module::Type"
+- Look at test files (they reveal usage patterns)
+- Run cargo check to find compilation errors
+- Use rust-analyzer "Find All References"
+
+DOCUMENTATION:
+
+Track your dependency analysis in beads notes (bd update {id} --notes "..."):
+- List each file/function you checked
+- Note what changes (if any) were needed
+- Explain why no change was needed (if applicable)
+
+COMMON DEPENDENCY PATTERNS TO CHECK:
+
+1. Signature changes:
+   - All callers must be updated
+   - Compiler will catch most, but not all semantic changes
+
+2. Return value changes:
+   - All consumers must handle new type/format
+   - Error conditions may have changed
+
+3. Behavioral changes:
+   - Implicit contracts may be violated
+   - Order of operations may matter
+   - Performance characteristics may change
+
+4. Constant/config changes:
+   - All users of the constant must be verified
+   - Cascading effects on calculations
+
+EXAMPLE:
+
+If you change a function signature from:
+    fn calculate_pnl(position: &Position, price: f64) -> f64
+
+to:
+    fn calculate_pnl(
+        position: &Position,
+        price: f64,
+        include_fees: bool,
+    ) -> Result<f64, Error>
+
+You MUST:
+[ ] Search for all calls to calculate_pnl (use Grep)
+[ ] Check if existing callers want include_fees=true or false
+[ ] Update callers to handle Result instead of f64
+[ ] Check tests that verify calculate_pnl behavior
+[ ] Look for any code that stores this function as a reference
+[ ] Update documentation
+
+================================================================================
+G. CONSISTENCY: ONE VOICE ACROSS THE CODEBASE
+================================================================================
+
+CONSISTENCY ENABLES:
+- Faster onboarding
+- Easier code review
+- Better pattern recognition
+- Reduced cognitive load
+- Predictable behavior
+
+ENFORCE CONSISTENCY IN:
+
+1. Naming conventions:
+   - Same concept = same name everywhere
+   - snake_case for functions/variables/modules
+   - PascalCase for structs/enums/traits
+   - SCREAMING_SNAKE_CASE for constants
+   - Verb-noun for functions, noun for structs/variables
+
+2. Code organization:
+   - Imports order (std → external crates → crate → self/super)
+   - Struct member order (public → private, fields → methods)
+   - Impl block order (new/constructors → public → private)
+   - Module structure follows workspace conventions
+
+3. Error handling:
+   - Use thiserror for library errors
+   - Use anyhow for application errors
+   - Same error types for same error categories
+   - Consistent error messages with context
+
+4. Logging:
+   - Use log crate with appropriate levels
+   - Same log levels for same severity
+   - Include context (symbol, timestamp, etc.)
+
+5. Testing:
+   - Same test structure (arrange-act-assert)
+   - Use #[cfg(test)] mod tests
+   - Integration tests in tests/ directory
+   - Consistent assertion style
+
+PATTERN RECOGNITION:
+
+Before writing new code:
+1. Search for similar existing code (use Grep)
+2. Understand the established pattern
+3. Follow the pattern exactly
+4. If pattern is wrong, fix it everywhere (not just locally)
+
+WHEN PATTERNS CONFLICT:
+
+If existing code has inconsistent patterns:
+1. Identify the BETTER pattern
+2. Document which pattern is canonical
+3. Use canonical pattern for new code
+4. Migrate old code opportunistically
+
+AUTOMATION:
+
+Use tools to enforce consistency:
+- cargo fmt (run before every commit)
+- cargo clippy (zero warnings policy)
+- rust-analyzer for real-time checks
+- Pre-commit hooks
+
+================================================================================
+H. SELF-DOCUMENTING CODE: COMMENTS AS LAST RESORT
+================================================================================
+
+PREFER CODE OVER COMMENTS:
+
+Comments lie - code doesn't:
+- Comments aren't checked by compiler
+- Comments get stale as code changes
+- Good names eliminate need for comments
+
+WHEN TO COMMENT:
+
+1. WHY, not WHAT:
+   BAD:  // increment counter by 1
+   GOOD: // Rate limit requires spacing requests by 100ms minimum
+
+2. Complex algorithms:
+   - Reference paper/source
+   - Explain non-obvious approach
+
+3. Unsafe code:
+   - Document SAFETY invariants
+   - Explain why unsafe is necessary
+
+4. Public API documentation (rustdoc):
+   /// Calculate volume-weighted average price
+   ///
+   /// # Arguments
+   /// * `trades` - Slice of trades to calculate VWAP from
+   ///
+   /// # Returns
+   /// VWAP as f64, or None if no trades
+   ///
+   /// # Examples
+   /// ```
+   /// let vwap = calculate_vwap(&trades);
+   /// ```
+
+ELIMINATE COMMENTS BY:
+
+1. Extract to well-named function:
+   BAD:
+       // Calculate the volume-weighted average price
+       let sum_pq: f64 = trades.iter().map(|t| t.price * t.qty).sum();
+       let sum_q: f64 = trades.iter().map(|t| t.qty).sum();
+       let result = sum_pq / sum_q;
+
+   GOOD:
+       let result = calculate_vwap(&trades);
+
+2. Use descriptive variable names:
+   BAD:
+       // Check if order is valid for crossing
+       if order.price >= best_bid && order.side == Side::Sell && order.qty > 0.0 {
+
+   GOOD:
+       let is_price_crosses_bid = order.price >= best_bid;
+       let is_sell_order = order.side == Side::Sell;
+       let has_positive_quantity = order.qty > 0.0;
+       let can_cross = is_price_crosses_bid && is_sell_order && has_positive_quantity;
+
+3. Replace magic numbers with named constants:
+   BAD:
+       if retries > 3 {  // max retries
+
+   GOOD:
+       const MAX_RETRY_ATTEMPTS: u32 = 3;
+       if retries > MAX_RETRY_ATTEMPTS {
+
+UNSAFE CODE DOCUMENTATION:
+
+ALWAYS document unsafe blocks:
+
+    // SAFETY: We guarantee that:
+    // 1. shm_ptr is valid for reads of size Header
+    // 2. shm_ptr is properly aligned for Header
+    // 3. Header is initialized and producer_cursor is atomically updated
+    unsafe {
+        let header = &*(self.shm_ptr as *const Header);
+        header.producer_cursor.load(Ordering::Acquire)
+    }
+
+================================================================================
+I. ACTIONABLE CHECKLIST FOR EVERY CODE CHANGE
+================================================================================
+
+BEFORE WRITING:
+[ ] Do I understand the requirement completely?
+[ ] What is the optimal algorithm for this problem?
+[ ] Does similar code exist? Can I reuse or extend it?
+[ ] What patterns does the codebase use for this type of code?
+[ ] Have I read instructions/general_instructions.txt?
+
+WHILE WRITING:
+[ ] Is every name descriptive and intention-revealing?
+[ ] Is the function doing only one thing?
+[ ] Is nesting depth ≤ 3?
+[ ] Am I avoiding duplication?
+[ ] Am I using the right data structures for performance?
+[ ] Are there any allocations in hot paths? (REMOVE THEM)
+[ ] Am I using the type system to prevent invalid states?
+[ ] Is this code lock-free? (Atomics, not Mutex)
+
+AFTER WRITING:
+[ ] Can any names be improved?
+[ ] Can any logic be simplified?
+[ ] Can any functions be extracted?
+[ ] Is this consistent with the rest of the codebase?
+[ ] Have I left the code better than I found it?
+[ ] CRITICAL: Where does this change impact the rest of the system?
+    - Search for all usages of modified functions/structs/traits
+    - Check all callers, importers, and dependents
+    - Update ALL affected code (no matter how small the change)
+
+BEFORE COMMITTING:
+[ ] Do all tests pass? (cargo test --workspace)
+[ ] Is clippy clean? (cargo clippy --workspace -- -D warnings)
+[ ] Is code formatted? (cargo fmt)
+[ ] Is the version note added?
+[ ] Would a new Rust developer understand this code?
+
+================================================================================
+J. ANTI-PATTERNS TO AVOID
+================================================================================
+
+1. PREMATURE ABSTRACTION
+   - Don't create generic framework before you need it
+   - Wait for three instances before abstracting
+
+2. GOD FUNCTIONS/STRUCTS
+   - No function over 40 lines
+   - No impl block over 300 lines (ideally 150)
+   - Single responsibility always
+
+3. STRINGLY-TYPED APIS
+   - Use enums instead of strings for known values
+   - Use newtypes for domain types (SymbolId, OrderId)
+
+4. CLONE-HEAVY CODE
+   - Prefer borrowing over cloning
+   - Use Cow<str> when ownership unclear
+   - Clone only when necessary for ownership transfer
+
+5. MUTEX IN HOT PATHS
+   - Use atomics for lock-free synchronization
+   - Use channels for cross-thread communication
+   - Reserve mutexes for cold paths only
+
+6. PANICS IN LIBRARY CODE
+   - Return Result instead of panic!
+   - Use Result for recoverable errors
+   - Reserve panic for logic errors/invariant violations
+
+7. DEAD CODE
+   - Delete commented-out code (it's in git)
+   - Delete unused functions (clippy warns)
+   - Delete unreachable branches
+
+8. INCONSISTENT ABSTRACTION LEVELS
+   - Keep functions at same abstraction level
+   - Don't mix high-level orchestration with low-level details
+
+9. ALLOCATIONS IN HOT PATHS
+   - Pre-allocate and reuse buffers
+   - Use fixed-size arrays when possible
+   - Profile to find hidden allocations
+
+================================================================================
+K. METRICS AND MEASUREMENT
+================================================================================
+
+TRACK THESE METRICS:
+
+Code Quality:
+- Cyclomatic complexity per function (cargo-geiger, cargo-complexity)
+- Lines per function/impl block
+- Test coverage percentage (cargo-tarpaulin)
+- Clippy warnings (should be ZERO)
+
+Performance:
+- Hot path latency (criterion benchmarks)
+- Allocations in hot paths (should be ZERO)
+- Cache miss rate (perf stat)
+
+Maintainability:
+- Time to understand new code
+- Time to make common changes
+- Bug escape rate
+- Code review cycle time
+
+QUALITY GATES:
+
+Block merge if:
+- Any function cyclomatic complexity > 15
+- Clippy warnings introduced
+- Tests fail
+- Benchmarks regress >5%
+- Hot path allocations detected
+
+REVIEW CHECKLIST:
+
+Every code review should verify:
+[ ] Names are clear and consistent
+[ ] Functions are small and focused
+[ ] No code duplication
+[ ] Algorithm is appropriate
+[ ] No allocations in hot paths
+[ ] Lock-free synchronization used
+[ ] Code follows established patterns
+[ ] Tests are comprehensive
+
+================================================================================
+L. NO BACKWARDS COMPATIBILITY: ENFORCE THE SINGLE WAY
+================================================================================
+
+PRINCIPLE:
+"There should be one-- and preferably only one --obvious way to do it."
+
+THE BACKWARDS COMPATIBILITY TRAP:
+
+When you make an improvement or change, the wrong instinct is to support both
+old and new patterns. This is ALWAYS a mistake.
+
+WRONG APPROACH:
+1. Change implementation to new, better pattern
+2. Tests break
+3. Add compatibility layer to support old pattern
+4. New and old patterns coexist
+5. Technical debt accumulates forever
+
+CORRECT APPROACH:
+1. Change implementation to new, better pattern
+2. Tests break (compiler errors are your friend)
+3. Update ALL affected code to new pattern
+4. Update ALL test fixtures to new pattern
+5. Run full regression suite (cargo test --workspace)
+6. Only ONE pattern exists
+
+WHY THIS IS CRITICAL:
+
+1. Cognitive Load:
+   - Every backwards compatibility layer adds mental overhead
+   - Developers must learn BOTH patterns
+   - Code reviews require understanding BOTH patterns
+
+2. Bug Surface:
+   - Bugs hide in compatibility logic
+   - Edge cases multiply with each compatibility layer
+   - Testing burden doubles
+
+3. Inconsistency:
+   - Some code uses old pattern, some uses new
+   - No clear guidance on which to use
+   - Codebase feels like multiple authors
+
+4. Technical Debt:
+   - Compatibility layers never get removed
+   - They accumulate over time
+   - Eventually, nobody understands why they exist
+
+EXAMPLES:
+
+BAD - Backwards Compatibility:
+    fn calculate_fees(&self, order: &Order, use_new_calculation: bool) -> f64 {
+        if use_new_calculation {
+            // New fee structure (introduced 2025-12-08)
+            let base_fee = order.notional * 0.0008;
+            self.apply_tiered_discount(base_fee, order.volume_tier)
+        } else {
+            // Legacy fee structure (kept for backwards compatibility)
+            order.notional * 0.001
+        }
+    }
+
+GOOD - Single Pattern:
+    // v1.1 2025-12-08: Updated to tiered fee structure
+    // All callers updated in same commit
+    fn calculate_fees(&self, order: &Order) -> f64 {
+        let base_fee = order.notional * 0.0008;
+        self.apply_tiered_discount(base_fee, order.volume_tier)
+    }
+
+BAD - Multiple Creation Patterns:
+    // Some code uses old pattern
+    let orderbook = create_orderbook_legacy(symbol);
+
+    // Some code uses new pattern
+    let orderbook = Orderbook::new(symbol);
+
+GOOD - Single Creation Pattern:
+    // ALL code uses same pattern
+    let orderbook = Orderbook::new(symbol);
+
+SYSTEMATIC MIGRATION WHEN CHANGING PATTERNS:
+
+Step 1: Identify the change
+   - What is the new, better pattern?
+   - Why is it better?
+
+Step 2: Find all usages
+   - Use Grep to find all instances of old pattern
+   - Check production code
+   - Check test code
+   - Check benches
+   - Check examples/documentation
+
+Step 3: Update everything atomically
+   - Update ALL usages in a single effort
+   - Do NOT leave some code using old pattern
+   - Do NOT add compatibility helpers
+   - Let the compiler guide you to all usage sites
+
+Step 4: Verify completeness
+   - Run cargo test --workspace
+   - Run cargo clippy --workspace
+   - Search for any remaining old pattern usage
+   - Ensure ZERO backwards compatibility code exists
+
+Step 5: Document the change
+   - Add version note explaining the change
+   - Update beads notes with migration notes
+   - Ensure future code uses only new pattern
+
+ENFORCING THE RULE:
+
+When you see backwards compatibility code:
+[ ] Flag it as technical debt
+[ ] Identify all usages of old pattern
+[ ] Create plan to migrate all usages
+[ ] Execute migration completely
+[ ] Remove backwards compatibility layer
+[ ] Verify only ONE pattern remains
+
+When reviewing code:
+[ ] Reject any PR that adds backwards compatibility
+[ ] Require complete migration of all affected code
+[ ] Ensure test fixtures are updated
+[ ] Verify no compatibility helpers exist
+
+REMEMBER:
+- One pattern is always better than two patterns
+- Short-term pain of complete migration beats long-term pain of compatibility layers
+- Backwards compatibility is technical debt that compounds over time
+- "Support both for now" ALWAYS becomes "support both forever"
+- The BEST time to fix this is NOW, not later
+- Rust's compiler will help you find all affected code - use it!
+
+================================================================================
+M. RUNNER PATTERNS: MULTI-EXCHANGE, MULTI-FEATURE RUNNERS
+================================================================================
+
+When writing runners that persist features from multiple exchanges (Aster, Binance, etc.)
+or multiple feature types (OHLC, VWAP, Flows, etc.), follow these mandatory patterns.
+
+ANTI-PATTERN 1: PER-SYMBOL LOOPS (FORBIDDEN)
+
+When a multi-symbol feed exists, NEVER use per-symbol loops:
+
+❌ WRONG (per-symbol loop):
+    let mut handles = Vec::new();
+    for symbol in symbols {
+        let shm_name = format!("{}_{}", prefix, symbol.to_lowercase());
+        let runner = SymbolRunner::new(&shm_name, config)?;
+        handles.push(tokio::spawn(async move { runner.run_forever().await }));
+    }
+
+✅ CORRECT (multi-symbol feed):
+    let feed = MultiSymbolFeed::new(shm_name, symbols, capacity)?;
+    feed.run_forever(shutdown_rx).await;
+
+This mistake was repeated 4+ times in run_persist_basic_features.rs before correction.
+
+ANTI-PATTERN 2: COPY-PASTE EXCHANGE VARIANTS (FORBIDDEN)
+
+When supporting multiple exchanges, DO NOT copy-paste process functions:
+
+❌ WRONG (14 near-identical functions):
+    async fn run_aster_ohlc_process(...) { /* 100 lines */ }
+    async fn run_binance_ohlc_process(...) { /* 100 lines, only SHM names differ */ }
+    async fn run_aster_vwap_process(...) { /* 100 lines */ }
+    async fn run_binance_vwap_process(...) { /* 100 lines */ }
+
+✅ CORRECT (parameterized by exchange):
+    enum Exchange { Aster, Binance }
+
+    async fn run_aggregator_persist_process(
+        exchange: Exchange,
+        aggregator_type: AggregatorType,
+        symbols: &[String],
+        dsn: &str,
+        ...
+    ) {
+        let shm_names = exchange.shm_names(aggregator_type);
+        // Single implementation handling both exchanges
+    }
+
+ANTI-PATTERN 3: REPEATED CONFIG STRUCTS (FORBIDDEN)
+
+DO NOT copy-paste configuration structs:
+
+❌ WRONG (same config repeated 14 times):
+    // In run_ohlc_process:
+    let persist_config = PersistConfig {
+        dsn: dsn.to_string(),
+        schema: "public".to_string(),
+        compression: true,
+        compression_after: "35 days".to_string(),
+        chunk_interval: "1 day".to_string(),
+        ...
+    };
+
+    // Same thing in run_vwap_process, run_flows_process, etc.
+
+✅ CORRECT (factory function):
+    fn default_persist_config(dsn: &str) -> PersistConfig {
+        PersistConfig {
+            dsn: dsn.to_string(),
+            schema: "public".to_string(),
+            compression: true,
+            compression_after: "35 days".to_string(),
+            chunk_interval: "1 day".to_string(),
+            upsert: true,
+            max_retries: 5,
+            retry_backoff_ms: 1000,
+            ring_capacity: PERSIST_RING_CAPACITY,
+            copy_batch_rows: COPY_BATCH_ROWS,
+        }
+    }
+
+    // Usage:
+    let persist_config = default_persist_config(dsn);
+
+ANTI-PATTERN 4: PASS-THROUGH SPEC DUPLICATION (FORBIDDEN)
+
+DO NOT define PassThroughSpec vectors inline in each function:
+
+❌ WRONG (same specs defined in multiple functions):
+    // In run_aster_ohlc_process:
+    let ohlc_pass_through = vec![
+        PassThroughSpec::new("open", DtypeTag::Float64),
+        PassThroughSpec::new("high", DtypeTag::Float64),
+        ...
+    ];
+
+    // Same thing in run_binance_ohlc_process
+
+✅ CORRECT (module-level constant):
+    lazy_static! {
+        static ref OHLC_PASS_THROUGH_SPECS: Vec<PassThroughSpec> = vec![
+            PassThroughSpec::new("open", DtypeTag::Float64),
+            PassThroughSpec::new("high", DtypeTag::Float64),
+            ...
+        ];
+    }
+
+ANTI-PATTERN 5: POLLING LOOP DUPLICATION (FORBIDDEN)
+
+DO NOT copy-paste polling loops:
+
+❌ WRONG (same loop structure 14 times):
+    let mut poll_count = 0u64;
+    while running.load(Ordering::SeqCst) {
+        aggregator.poll(false);
+        ttf.poll();
+        persister.poll_all(false);
+        poll_count += 1;
+        if poll_count.is_multiple_of(10000) {
+            info!("Stats: ...");
+        }
+        sleep(Duration::from_millis(poll_interval_ms)).await;
+    }
+
+✅ CORRECT (extracted helper):
+    async fn run_poll_loop<A, T, P>(
+        aggregator: &mut A,
+        ttf: &mut T,
+        persister: &mut P,
+        running: Arc<AtomicBool>,
+        poll_interval_ms: u64,
+        process_name: &str,
+    ) where
+        A: Pollable,
+        T: TtfPollable,
+        P: PersisterPollable,
+    {
+        // Single implementation
+    }
+
+MANDATORY: PYTHON FIDELITY CHECKS
+
+When porting Python code to Rust, ALWAYS verify:
+
+1. Default parameter values match exactly:
+   - ffill, emit_on_idle, capacity, window_ms
+   - Check Python source before implementing Rust
+
+2. Field names match exactly:
+   - Use FIELD_REGISTRY from Python as source of truth
+   - Don't rename fields without explicit reason
+
+3. SHM naming convention matches:
+   - Python: "ast_ohlc_1s", "bin_topn_1s"
+   - Rust MUST use same names
+
+================================================================================
+ACKNOWLEDGE THAT YOU HAVE READ EVERY LINE BY REPLYING:
+"I HAVE READ EVERY LINE OF THE CLEAN CODE INSTRUCTIONS AND PLEDGE TO FOLLOW THEM."
+================================================================================

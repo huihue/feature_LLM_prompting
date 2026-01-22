@@ -1,0 +1,680 @@
+================================================================================
+PRICE REVERSAL SIGNALS IN HIGH-FREQUENCY TRADING
+FEATURE RESEARCH DOCUMENT (REVISED)
+================================================================================
+
+Research Theme: Price Reversal Signals in HFT
+Target Variables: Midpoint price returns at 1s, 5s, 10s, 30s, 60s, 300s, 600s
+Available Data: Orderbook L1-L25, Trade OHLCV, Buy/Sell Trade OHLCV (secondly)
+
+================================================================================
+CRITICAL DISTINCTION: REVERSAL vs DIRECTION PREDICTION
+================================================================================
+
+PRICE REVERSAL specifically means: predicting when an upward price movement will
+turn downward (or vice versa). This is characterized by:
+- Negative autocorrelation in returns
+- Mean reversion toward equilibrium
+- Overreaction followed by correction
+- Temporary price displacement followed by correction
+
+This is DIFFERENT from direction prediction, which predicts whether the next
+price movement will be up or down regardless of prior movement.
+
+Features in this document focus ONLY on true reversal signals.
+
+================================================================================
+PAPER 1: JEGADEESH (1990) & LEHMANN (1990) - SHORT-TERM RETURN REVERSAL
+================================================================================
+
+PAPER DESCRIPTION:
+Jegadeesh (1990) documents negative first-order serial correlation in monthly
+stock returns. Lehmann (1990) shows that weekly "winners" and "losers" experience
+sizable return reversals the next week. These are foundational papers establishing
+the short-term reversal anomaly.
+
+CORE CONCEPT:
+Past returns predict future returns with opposite sign. Stocks that performed
+well in the recent past tend to underperform, and vice versa. This reversal
+is attributed to either overreaction to information, bid-ask bounce, or
+liquidity provision effects.
+
+FEATURES:
+
+FEATURE_NAME: Lagged_Return_Reversal
+DESCRIPTION: Past return as direct predictor of reversal. Negative relationship
+between past and future returns at short horizons.
+FORMULA: Reversal_Signal_t = -r_{t-1}
+
+FEATURE_NAME: Multi_Period_Cumulative_Return
+DESCRIPTION: Cumulative return over recent window. Extreme cumulative returns
+predict reversal as prices correct.
+FORMULA: CumRet_t = Σ(r_i) for i in [t-window, t-1]
+
+FEATURE_NAME: Standardized_Cumulative_Return
+DESCRIPTION: Cumulative return normalized by volatility. Extreme standardized
+returns (>2 std) strongly predict reversal.
+FORMULA: StdCumRet_t = CumRet_t / σ_window
+
+FEATURE_NAME: Contrarian_Signal
+DESCRIPTION: Buy signal for recent losers, sell signal for recent winners.
+Classic reversal strategy signal.
+FORMULA: Contrarian_t = -sign(CumRet_t) * |CumRet_t|
+
+================================================================================
+PAPER 2: ROLL (1984) - BID-ASK BOUNCE AND NEGATIVE AUTOCORRELATION
+================================================================================
+
+PAPER DESCRIPTION:
+Published in Journal of Finance. Demonstrates that bid-ask bounce creates
+negative autocorrelation in transaction prices. The mechanical oscillation
+between bid and ask creates predictable reversal patterns.
+
+CORE CONCEPT:
+If markets are efficient, prices oscillate between bid and ask based on trade
+direction. This creates negative first-order autocorrelation:
+Cov(ΔP_t, ΔP_{t-1}) = -c², where c is half-spread.
+Trades hitting the ask tend to be followed by trades hitting the bid,
+creating systematic short-term reversals.
+
+FEATURES:
+
+FEATURE_NAME: Return_Autocorrelation_1
+DESCRIPTION: First-order autocorrelation of returns. Negative values indicate
+reversal tendency and can be used as direct reversal predictor.
+FORMULA: ρ_1 = Corr(r_t, r_{t-1})
+
+FEATURE_NAME: Roll_Spread_Estimate
+DESCRIPTION: Implicit spread estimate from negative autocovariance of returns.
+Higher spreads indicate stronger expected reversals.
+FORMULA: RollSpread = 2 * √(-Cov(ΔP_t, ΔP_{t-1})) when Cov < 0
+
+FEATURE_NAME: Bounce_Indicator
+DESCRIPTION: Sign of previous return as predictor of reversal. After positive
+return, expect negative (and vice versa) due to bid-ask bounce.
+FORMULA: Bounce_t = -sign(r_{t-1})
+
+FEATURE_NAME: Consecutive_Same_Sign_Returns
+DESCRIPTION: Count of consecutive returns in same direction. Higher counts
+increase probability of reversal.
+FORMULA: CSSR_t = count of consecutive same-sign returns ending at t
+
+FEATURE_NAME: Cumulative_Same_Direction_Magnitude
+DESCRIPTION: Sum of consecutive same-direction returns. Higher absolute values
+indicate stronger reversal expected.
+FORMULA: CSDM_t = Σ(r_i) for consecutive same-sign returns ending at t
+
+================================================================================
+PAPER 3: DA, LIU, SCHAUMBURG - DECOMPOSING SHORT-TERM RETURN REVERSAL
+================================================================================
+
+PAPER DESCRIPTION:
+NY Fed Staff Report. Shows that returns unexplained by fundamentals (cash flow
+news) are more likely to reverse. Reversal profit is attributable to liquidity
+shocks on the long side and investor sentiment on the short side.
+
+CORE CONCEPT:
+Decompose returns into fundamental and non-fundamental components. Non-fundamental
+returns reverse more strongly. Liquidity-driven price movements reverse as
+liquidity providers demand compensation.
+
+FEATURES:
+
+FEATURE_NAME: Non_Fundamental_Return
+DESCRIPTION: Return component unexplained by fundamentals. This portion is
+expected to reverse.
+FORMULA: NFR_t = r_t - β * FundamentalNews_t (approximated by residual)
+
+FEATURE_NAME: Liquidity_Shock_Indicator
+DESCRIPTION: Indicates if return was driven by liquidity demand. Liquidity-driven
+returns tend to reverse.
+FORMULA: LSI_t = 1 if (|r_t| > threshold AND Volume_t > Vol_threshold)
+
+FEATURE_NAME: Return_Without_News
+DESCRIPTION: Large return without corresponding news/fundamental change.
+Expected to reverse.
+FORMULA: RWN_t = r_t * (1 - NewsIndicator_t)
+
+================================================================================
+PAPER 4: HASBROUCK (1991) - TRANSITORY PRICE IMPACT
+================================================================================
+
+PAPER DESCRIPTION:
+Uses VAR framework to decompose price impact into permanent (information) and
+transitory (reversal) components. The transitory component creates predictable
+reversals.
+
+CORE CONCEPT:
+Trades have both permanent impact (information content) and transitory impact
+(liquidity/inventory effects that reverse). Only the transitory component
+creates predictable reversals. VAR coefficients on lagged trade signs capture
+the reversal dynamics.
+
+FEATURES:
+
+FEATURE_NAME: Transitory_Impact_Ratio
+DESCRIPTION: Ratio of transitory to total price impact. Higher ratios indicate
+larger expected reversals.
+FORMULA: TIR = 1 - (PermanentImpact / TotalImpact)
+
+FEATURE_NAME: Lagged_Trade_Sign_Return_Relation
+DESCRIPTION: Historical relationship between lagged trade signs and returns.
+Negative relationship indicates reversal.
+FORMULA: β = Cov(r_t, Σ sign(trade_{t-i})) / Var(Σ sign(trade_{t-i}))
+
+FEATURE_NAME: Cumulative_Trade_Sign_Extreme
+DESCRIPTION: Extreme accumulation of same-direction trades predicts reversal.
+FORMULA: CTS_t = Σ(sign(trade_i)) for i in [t-window, t], reversal when |CTS| > threshold
+
+FEATURE_NAME: Price_Trade_Direction_Divergence
+DESCRIPTION: When price moves opposite to trade direction imbalance, signals
+transitory impact that will reverse.
+FORMULA: PTDD_t = sign(r_t) * (-1) * sign(Σ TradeDirection_i)
+
+================================================================================
+PAPER 5: GLOSTEN & HARRIS (1988) - SPREAD DECOMPOSITION
+================================================================================
+
+PAPER DESCRIPTION:
+Decomposes bid-ask spread into permanent (adverse selection) and transitory
+(order processing, inventory) components. The transitory component represents
+the portion of price impact that reverses.
+
+CORE CONCEPT:
+Trade costs consist of adverse selection (permanent), order processing, and
+inventory costs (both transitory). The transitory components reverse as
+inventory is rebalanced. Lower adverse selection ratio means more of the
+spread-induced price impact will reverse.
+
+FEATURES:
+
+FEATURE_NAME: Realized_Spread
+DESCRIPTION: Profit to liquidity provider after price reverts. Positive realized
+spread indicates reversal from trade price toward fair value.
+FORMULA: RS_t = sign(TradeDir_t) * (MidPrice_{t+Δ} - TradePrice_t)
+
+FEATURE_NAME: Effective_Minus_Realized_Spread
+DESCRIPTION: Difference captures transitory component. Larger difference means
+larger expected reversal.
+FORMULA: EMR_t = EffectiveSpread_t - RealizedSpread_t
+
+FEATURE_NAME: Price_Reversal_After_Trade
+DESCRIPTION: Direct measure of price reversal following trade execution.
+FORMULA: PRT_t = sign(TradeDir_t) * (MidPrice_{t+Δ} - MidPrice_t)
+
+FEATURE_NAME: Adverse_Selection_Ratio
+DESCRIPTION: Ratio of permanent to total spread. Lower values indicate more
+reversal in price impact.
+FORMULA: ASR = PermanentComponent / TotalSpread
+
+================================================================================
+PAPER 6: STOIKOV (2017) - MICROPRICE DEVIATION AS REVERSAL SIGNAL
+================================================================================
+
+PAPER DESCRIPTION:
+Develops micro-price as equilibrium price estimate. When mid-price deviates
+from micro-price, expect mean reversion toward micro-price. This is a TRUE
+reversal signal.
+
+CORE CONCEPT:
+The micro-price is the limit of expected future mid-prices, making it a
+martingale. When current mid-price is above micro-price, price is "too high"
+and expected to revert down (and vice versa).
+
+FEATURES:
+
+FEATURE_NAME: Microprice_Deviation
+DESCRIPTION: Difference between current mid-price and micro-price. Positive
+deviation predicts downward reversal; negative predicts upward reversal.
+FORMULA: MPD_t = MidPrice_t - Microprice_t
+where Microprice = (V_bid * P_ask + V_ask * P_bid) / (V_bid + V_ask)
+
+FEATURE_NAME: Normalized_Microprice_Deviation
+DESCRIPTION: Microprice deviation normalized by spread for comparability.
+FORMULA: NMPD_t = (MidPrice_t - Microprice_t) / Spread_t
+
+FEATURE_NAME: Microprice_Deviation_Persistence
+DESCRIPTION: Duration of sustained deviation from microprice. Longer persistence
+increases reversal probability.
+FORMULA: MDP_t = count of consecutive periods where sign(MPD) is same
+
+================================================================================
+PAPER 7: CHAKRABORTY - MEAN REVERSION AND OU PROCESS
+================================================================================
+
+PAPER DESCRIPTION:
+Identifies mean-reverting price series properties. Provides conditions for
+mean reversion using Ornstein-Uhlenbeck (OU) model parameters.
+
+CORE CONCEPT:
+Mean-reverting processes show downward trend when above long-term mean μ and
+upward trend when below. The strength and speed of mean reversion can be
+estimated and used for reversal prediction.
+
+FEATURES:
+
+FEATURE_NAME: Price_Deviation_From_MA
+DESCRIPTION: Distance of current price from rolling mean. Larger deviations
+predict stronger reversals toward mean.
+FORMULA: PDMA_t = P_t - MA(P, window)
+
+FEATURE_NAME: Normalized_Price_Deviation
+DESCRIPTION: Z-score of price relative to rolling distribution. Extreme z-scores
+(|z| > 2) strongly predict reversal.
+FORMULA: ZScore_t = (P_t - MA(P, window)) / Std(P, window)
+
+FEATURE_NAME: Mean_Reversion_Speed_Theta
+DESCRIPTION: Estimated speed of mean reversion from OU model. Higher θ means
+faster reversal.
+FORMULA: θ = -ln(AR1_coefficient) * frequency
+
+FEATURE_NAME: Half_Life
+DESCRIPTION: Time for price to revert halfway to mean. Shorter half-life
+indicates faster expected reversal.
+FORMULA: HalfLife = ln(2) / θ
+
+FEATURE_NAME: OU_Predicted_Change
+DESCRIPTION: Expected price change from OU model. Predicts reversal toward mean.
+FORMULA: E[ΔP] = θ * (μ - P_t) * Δt
+
+================================================================================
+PAPER 8: CHORDIA ET AL. - EXTREME IMBALANCE REVERSAL
+================================================================================
+
+PAPER DESCRIPTION:
+Shows market returns reverse after high-negative-imbalance, large-negative-return
+days. The key insight is that EXTREME imbalances (not typical imbalances) predict
+reversal.
+
+CORE CONCEPT:
+Order imbalance alone predicts concurrent direction. However, EXTREME imbalances
+combined with large returns predict subsequent reversal, as prices overshoot and
+liquidity providers demand mean reversion.
+
+FEATURES:
+
+FEATURE_NAME: Extreme_Imbalance_Return_Product
+DESCRIPTION: Product of extreme imbalance and concurrent return. High positive
+values (both large same sign) predict reversal.
+FORMULA: EIRP_t = OFI_t * r_t when |OFI_t| > threshold AND |r_t| > threshold
+
+FEATURE_NAME: Imbalance_Induced_Overreaction
+DESCRIPTION: Return that exceeds what imbalance historically justifies. Excess
+return expected to reverse.
+FORMULA: IIO_t = r_t - β * OFI_t (where β from historical regression)
+
+FEATURE_NAME: Cumulative_Imbalance_At_Extreme
+DESCRIPTION: Cumulative imbalance when it reaches extreme levels signals pending
+reversal.
+FORMULA: CIE_t = Σ(OFI_i) when |Σ(OFI_i)| > threshold_percentile
+
+================================================================================
+PAPER 9: MDPI (2021) - OIB-CONDITIONED REVERSAL
+================================================================================
+
+PAPER DESCRIPTION:
+Shows that liquidity providers "overreact" by adjusting quotes too much in
+response to order imbalance, creating predictable mid-price reversals.
+
+CORE CONCEPT:
+After order imbalance, quotes adjust. If quotes adjust MORE than the information
+content justifies (overreaction), the mid-price will reverse. This is the
+OIB-conditioned reversal effect.
+
+FEATURES:
+
+FEATURE_NAME: Quote_Overreaction
+DESCRIPTION: Measures if quote change exceeded what OIB historically justified.
+Overreaction predicts reversal.
+FORMULA: QO_t = ΔMidPrice_t - E[ΔMidPrice | OIB_t]
+
+FEATURE_NAME: OIB_Conditioned_Reversal_Signal
+DESCRIPTION: Expected reversal conditioned on current OIB level.
+FORMULA: OCRS_t = -β_reversal * OIB_t (where β_reversal from lagged regression)
+
+FEATURE_NAME: Quote_Change_Residual
+DESCRIPTION: Unexplained portion of quote change. Large residuals predict
+reversal.
+FORMULA: QCR_t = ΔQuote_t - PredictedΔQuote(OIB_t, Volume_t)
+
+================================================================================
+PAPER 10: AMIHUD (2002) & AVRAMOV (2006) - ILLIQUIDITY AND REVERSAL
+================================================================================
+
+PAPER DESCRIPTION:
+Shows that reversal strength is related to illiquidity. Illiquid stocks show
+stronger reversals because prices are pushed further from fundamentals.
+
+CORE CONCEPT:
+Illiquidity amplifies temporary price dislocations. Returns in illiquid
+conditions are more likely to reverse because prices overshoot equilibrium.
+The interaction of return and illiquidity predicts reversal magnitude.
+
+FEATURES:
+
+FEATURE_NAME: Illiquidity_Adjusted_Return
+DESCRIPTION: Return multiplied by illiquidity measure. Large values indicate
+price dislocation likely to reverse.
+FORMULA: IAR_t = r_t * ILLIQ_t
+where ILLIQ_t = |r_t| / Volume_t (Amihud)
+
+FEATURE_NAME: Return_In_Illiquid_Condition
+DESCRIPTION: Return when illiquidity exceeds threshold. These returns have
+higher reversal probability.
+FORMULA: RIIC_t = r_t if ILLIQ_t > ILLIQ_threshold, else 0
+
+FEATURE_NAME: Spread_Weighted_Return
+DESCRIPTION: Return weighted by spread (another illiquidity proxy). Higher
+spread periods have stronger reversals.
+FORMULA: SWR_t = r_t * (Spread_t / MA(Spread))
+
+================================================================================
+PAPER 11: VARIANCE RATIO AND HURST EXPONENT
+================================================================================
+
+PAPER DESCRIPTION:
+Statistical tests for mean reversion. Variance ratio < 1 and Hurst exponent < 0.5
+indicate mean-reverting (reversal) behavior in prices.
+
+CORE CONCEPT:
+If returns were random walk, variance would scale linearly with horizon.
+Variance ratio < 1 indicates negative autocorrelation (reversal). Hurst
+exponent measures persistence; H < 0.5 indicates anti-persistence (reversal).
+
+FEATURES:
+
+FEATURE_NAME: Variance_Ratio
+DESCRIPTION: Ratio of long-horizon variance to scaled short-horizon variance.
+Values < 1 indicate reversal tendency.
+FORMULA: VR(k) = Var(r_{t,t+k}) / (k * Var(r_{t,t+1}))
+
+FEATURE_NAME: Rolling_Hurst_Exponent
+DESCRIPTION: Rolling estimate of Hurst exponent. H < 0.5 indicates mean
+reversion/reversal.
+FORMULA: H estimated via R/S analysis or DFA on rolling window
+
+FEATURE_NAME: Variance_Ratio_Signal
+DESCRIPTION: Deviation of variance ratio from 1. More negative = stronger
+reversal regime.
+FORMULA: VRS_t = 1 - VR(k)_t
+
+================================================================================
+PAPER 12: INTRADAY REVERSAL RESEARCH (MULTIPLE SOURCES)
+================================================================================
+
+PAPER DESCRIPTION:
+Multiple papers show intraday returns reverse but overnight returns don't.
+Reversals stronger for illiquid stocks and high volatility conditions.
+Reversal driven by liquidity provision, not overreaction.
+
+CORE CONCEPT:
+Short-term reversals are driven by liquidity provision. Uninformed liquidity
+demanders push prices temporarily, and liquidity providers profit from betting
+on reversal. Conditions (illiquidity, volatility) affect reversal strength.
+
+FEATURES:
+
+FEATURE_NAME: Intraday_Cumulative_Return_Extreme
+DESCRIPTION: Extreme cumulative intraday return predicts reversal. Session
+extremes trigger mean reversion.
+FORMULA: ICRE_t = CumReturn_intraday when |CumReturn| > percentile_threshold
+
+FEATURE_NAME: Volatility_Regime_Return
+DESCRIPTION: Returns during high volatility periods reverse more strongly.
+FORMULA: VRR_t = r_t * I(Vol_t > Vol_threshold)
+
+FEATURE_NAME: Return_Rank_In_Distribution
+DESCRIPTION: Percentile rank of current return in recent distribution. Extreme
+ranks (top/bottom decile) predict reversal.
+FORMULA: RRD_t = Percentile(r_t, {r_{t-window}...r_{t-1}})
+
+FEATURE_NAME: Overbought_Oversold_Indicator
+DESCRIPTION: Binary indicator when price is at extreme relative to recent range.
+FORMULA: OO_t = 1 if (P_t - Low_w)/(High_w - Low_w) > 0.9 OR < 0.1
+
+================================================================================
+PAPER 13: MOMENTUM EXHAUSTION SIGNALS
+================================================================================
+
+PAPER DESCRIPTION:
+Research on momentum exhaustion shows that declining return magnitude in a
+trending direction precedes reversal. Momentum exhaustion predicts when
+trends will reverse.
+
+CORE CONCEPT:
+Momentum does not last forever. Signs of exhaustion (declining magnitude,
+decreasing volume, divergences) precede reversal. Identifying exhaustion
+allows anticipation of reversal.
+
+FEATURES:
+
+FEATURE_NAME: Return_Magnitude_Decline
+DESCRIPTION: Declining absolute return magnitude while direction persists.
+Signals exhaustion and pending reversal.
+FORMULA: RMD_t = |r_t| - MA(|r|, window) when sign(r_t) = sign(trend)
+
+FEATURE_NAME: Volume_Return_Divergence
+DESCRIPTION: Volume declining while returns continue in same direction.
+Classic exhaustion signal.
+FORMULA: VRDiv_t = Corr(Volume, |r|, window) when in trend
+
+FEATURE_NAME: Momentum_Deceleration
+DESCRIPTION: Slowing rate of price change in trending direction.
+FORMULA: MD_t = (r_t - r_{t-1}) * sign(trend) < 0 for consecutive periods
+
+FEATURE_NAME: New_High_Low_Failure
+DESCRIPTION: Price fails to make new high (low) in uptrend (downtrend).
+FORMULA: NHLF_t = 1 if P_t < Max(P_{t-window}) when trend = up
+
+================================================================================
+ADDITIONAL TRUE REVERSAL FEATURES
+================================================================================
+
+FEATURE_NAME: VWAP_Deviation_Reversal
+DESCRIPTION: Price deviation from session VWAP. Large deviations expected to
+mean-revert toward VWAP.
+FORMULA: VWAP_Dev_t = (P_t - VWAP_t) / VWAP_t
+
+FEATURE_NAME: High_Low_Range_Position
+DESCRIPTION: Price position within session high-low range. Extreme positions
+(>0.9 or <0.1) predict reversal toward middle.
+FORMULA: HLR_t = (P_t - Low_session) / (High_session - Low_session)
+
+FEATURE_NAME: Return_Relative_To_ATR
+DESCRIPTION: Return normalized by Average True Range. Returns exceeding 1 ATR
+have higher reversal probability.
+FORMULA: RATR_t = r_t / ATR_t
+
+FEATURE_NAME: Consecutive_Up_Down_Days
+DESCRIPTION: Count of consecutive returns in same direction. Higher counts
+increase reversal probability.
+FORMULA: CUD_t = consecutive count of sign(r) = sign(r_{t-1})
+
+FEATURE_NAME: RSI_Extreme
+DESCRIPTION: RSI at extreme levels (>70 or <30) indicates overbought/oversold
+condition predicting reversal.
+FORMULA: RSI_t = 100 - 100/(1 + AvgGain/AvgLoss)
+
+================================================================================
+REMOVED FEATURES (NOT TRUE REVERSAL SIGNALS)
+================================================================================
+
+The following features from the original document were REMOVED because they
+predict DIRECTION, not REVERSAL:
+
+1. Basic Order Flow Imbalance (OFI) - predicts concurrent direction
+2. Queue Imbalance (L1, Depth, Weighted) - predicts next tick direction
+3. Kyle's Lambda - measures price impact magnitude, not reversal
+4. VPIN - measures toxicity/informed trading, not reversal
+5. Microprice itself - better price estimate, not reversal signal
+6. Multi-Level OFI - predicts direction
+7. Level-Weighted OFI - predicts direction
+8. Trade Count Imbalance - predicts direction
+9. Trade Size Imbalance - predicts direction
+10. Depth Ratio - predicts direction
+11. Orderbook Pressure Gradient - predicts direction
+12. OFI Velocity/Acceleration (basic) - predicts direction continuation
+
+NOTE: Some features like "Extreme OFI" or "Cumulative OFI at threshold" ARE
+reversal signals because they predict reversal AFTER extreme conditions, not
+direction per se.
+
+================================================================================
+SUMMARY: TRUE REVERSAL SIGNAL CATEGORIES
+================================================================================
+
+1. PAST RETURN REVERSAL SIGNALS
+   - Lagged return (negative relationship)
+   - Cumulative return extremes
+   - Consecutive same-direction returns
+   - Standardized return extremes
+
+2. MEAN REVERSION SIGNALS
+   - Price deviation from moving average
+   - Microprice deviation (mid vs microprice)
+   - VWAP deviation
+   - Z-score extremes
+
+3. STATISTICAL REVERSAL MEASURES
+   - Variance ratio < 1
+   - Hurst exponent < 0.5
+   - Negative autocorrelation
+
+4. MICROSTRUCTURE REVERSAL SIGNALS
+   - Bid-ask bounce (Roll model)
+   - Transitory price impact
+   - Realized spread
+   - Quote overreaction
+
+5. LIQUIDITY-CONDITIONED REVERSAL
+   - Illiquidity-return interaction
+   - Spread-weighted returns
+   - Returns in illiquid conditions
+
+6. MOMENTUM EXHAUSTION SIGNALS
+   - Declining return magnitude
+   - Volume-return divergence
+   - Momentum deceleration
+
+7. EXTREME CONDITION REVERSAL
+   - Extreme OFI + extreme return
+   - Overbought/oversold indicators
+   - RSI extremes
+   - Range position extremes
+
+================================================================================
+REFERENCES
+================================================================================
+
+1. Jegadeesh, N. (1990). Evidence of Predictable Behavior of Security Returns.
+   Journal of Finance.
+2. Lehmann, B. (1990). Fads, Martingales, and Market Efficiency. Quarterly
+   Journal of Economics.
+3. Roll, R. (1984). A Simple Implicit Measure of the Effective Bid-Ask Spread.
+   Journal of Finance.
+4. Da, Liu, Schaumburg. Decomposing Short-Term Return Reversal. NY Fed Staff
+   Report.
+5. Hasbrouck, J. (1991). Measuring the Information Content of Stock Trades.
+   Journal of Finance.
+6. Glosten, L., & Harris, L. (1988). Estimating the Components of the Bid/Ask
+   Spread. Journal of Financial Economics.
+7. Stoikov, S. (2017). The Micro-Price: A High Frequency Estimator of Future
+   Prices. SSRN.
+8. Chakraborty, T. Market Making and Mean Reversion. U Penn Working Paper.
+9. Chordia, T., Roll, R., & Subrahmanyam, A. (2002). Order Imbalance, Liquidity,
+   and Market Returns. Journal of Financial Economics.
+10. MDPI (2021). Tick Size and Price Reversal after Order Imbalance.
+11. Amihud, Y. (2002). Illiquidity and Stock Returns. Journal of Financial Markets.
+12. Avramov, Chordia, Goyal (2006). Liquidity and Autocorrelations in Individual
+    Stock Returns. Journal of Finance.
+13. De Bondt, Thaler (1985). Does the Stock Market Overreact? Journal of Finance.
+
+================================================================================
+END OF RESEARCH DOCUMENT
+================================================================================
+
+================================================================================
+CRITICAL REVIEW COMPLETED
+================================================================================
+
+IMPORTANT DISTINCTION MADE:
+- Price REVERSAL = predicting when up turns to down (or vice versa)
+- Direction PREDICTION = predicting if next move is up or down
+
+FEATURES REMOVED (were direction predictors, NOT reversal signals):
+1. Basic OFI - predicts concurrent direction
+2. Queue Imbalance (L1, Depth, Weighted) - predicts next tick direction
+3. Kyle's Lambda - measures impact magnitude
+4. VPIN - measures toxicity
+5. Microprice itself - better price estimate
+6. Multi-Level OFI, Level-Weighted OFI - direction predictors
+7. Trade Count/Size Imbalance - direction predictors
+8. Depth Ratio, Pressure Gradient - direction predictors
+
+TRUE REVERSAL SIGNALS KEPT:
+1. Lagged return (negative autocorrelation)
+2. Cumulative return extremes
+3. Bid-ask bounce (Roll model)
+4. Microprice DEVIATION (not microprice itself)
+5. VWAP deviation
+6. Price deviation from MA (z-score)
+7. Transitory price impact
+8. Realized spread
+9. Extreme imbalance + extreme return (combination)
+10. Momentum exhaustion signals
+11. Variance ratio < 1, Hurst < 0.5
+12. Overbought/oversold indicators
+
+================================================================================
+RESEARCH COMPLETED
+================================================================================
+
+Now I have a much clearer understanding of what truly constitutes price reversal signals. Let me categorize the features properly: TRUE REVERSAL SIGNALS:
+Past return as reversal predictor - Negative autocorrelation, past losers outperform winners
+Bid-ask bounce - Roll model, negative first-order autocorrelation
+Price deviation from equilibrium - Mean reversion from microprice, VWAP, rolling mean
+Extreme cumulative returns - Overbought/oversold leading to correction
+Transitory price impact - The reverting component of price impact
+Realized spread - Captures reversal from trade price back to fair value
+Liquidity-induced reversals - Price concessions that reverse
+Overreaction correction - Prices pushed beyond fundamentals reverse
+NOT TRUE REVERSAL SIGNALS (these predict direction, not reversal):
+Basic OFI - Predicts concurrent direction, not reversal
+Queue imbalance - Predicts next tick direction
+Kyle's Lambda - Measures price impact magnitude
+VPIN - Measures toxicity/informed trading probability
+Microprice - Better price estimate (though deviation IS reversal)
+Depth ratio - Predicts direction
+Trade count imbalance - Predicts direction
+I need to revise my research document to:
+Remove or re-categorize features that are not about reversal
+Focus on features that specifically predict when price will reverse
+Add more true reversal signals from the new research
+
+Critical Review Summary
+I critically evaluated all features and made a clear distinction: PRICE REVERSAL = Predicting when an upward movement turns downward (or vice versa)
+Characterized by: negative autocorrelation, mean reversion, overreaction correction
+DIRECTION PREDICTION = Predicting whether next price move is up or down
+This is NOT the same as reversal
+Features REMOVED (were direction predictors, not reversal signals):
+Removed Feature	Reason
+Basic OFI	Predicts concurrent direction
+Queue Imbalance (L1, Depth, Weighted)	Predicts next tick direction
+Kyle's Lambda	Measures impact magnitude
+VPIN	Measures toxicity/informed trading
+Microprice itself	Better price estimate
+Multi-Level OFI	Direction predictor
+Trade Count/Size Imbalance	Direction predictor
+Depth Ratio	Direction predictor
+TRUE Reversal Signals KEPT:
+Lagged Return - negative autocorrelation (past winners underperform)
+Cumulative Return Extremes - overbought/oversold correction
+Bid-Ask Bounce (Roll model) - mechanical reversal
+Microprice DEVIATION - mean reversion to equilibrium
+VWAP/MA Deviation - mean reversion
+Transitory Price Impact - liquidity effects that reverse
+Realized Spread - captures reversal from trade price
+Extreme Imbalance + Extreme Return - overreaction correction
+Momentum Exhaustion - declining magnitude precedes reversal
+Variance Ratio < 1, Hurst < 0.5 - statistical reversal measures
+The revised document at PRICE_REVERSAL.txt now contains 13 papers with ~45 true reversal features.

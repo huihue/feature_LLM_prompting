@@ -1,0 +1,214 @@
+CONTEXT:
+1. You are an experienced senior researcher and your task is to do research on the theme that is given.
+2. This research goal is to find academic papers that will allow you to come up with features that have high linear correlation with the target and high R2 in linear regression.
+3. These targets will be 1 second, 5 seconds, 10 seconds, 30 seconds, 60 seconds, 300 seconds, 600 seconds of midpoint price returns.
+4. All good researchers conduct indepth research and read the academic papers thoroughly to understand the implementations.
+5. I want you to slow down and think carefully. Good researchers do not rush through their work and deliver subpar results. That is embarrassing and disgraceful.
+
+DATA AVAILABLE:
+Raw data at 1-second frequency. Available columns:
+
+A. Orderbook (Levels 1-25):
+   - bid_price_1 ... bid_price_25
+   - bid_qty_1 ... bid_qty_25
+   - ask_price_1 ... ask_price_25
+   - ask_qty_1 ... ask_qty_25
+
+B. Aggregate Trades:
+   - trade_count, open, high, low, close, vwap, volume
+
+C. Buy-side Trades:
+   - buy_count, buy_open, buy_high, buy_low, buy_close, buy_vwap, buy_volume
+
+D. Sell-side Trades:
+   - sell_count, sell_open, sell_high, sell_low, sell_close, sell_vwap, sell_volume
+
+E. Derived (you may assume these exist):
+   - midprice = (bid_price_1 + ask_price_1) / 2
+   - spread = ask_price_1 - bid_price_1
+   - You can construct any derived features
+
+RESEARCH TASK:
+1. SEARCH STRATEGY:
+   - Use web search to conduct indepth research and find academic papers on the given theme
+   - Prioritize: SSRN, arXiv (q-fin), Journal of Finance, Journal of Financial Economics, Review of Financial Studies, Journal of Financial Markets
+   - Also consider: working papers from central banks, hedge fund research, crypto-specific venues
+   - If a paper is paywalled, still record it but note "Abstract only reviewed"
+
+2. PAPER REQUIREMENTS:
+   - Find at least 20 relevant academic papers per theme. This is a long task but you do not have to rush through it.
+   - A paper is "relevant" ONLY if it directly relates to the theme AND contains quantitative features/signals that can predict price movements and have high linear correlation to the stated targets.
+   - If a paper is tangentially related but not directly about the theme, DO NOT include it.
+   - Be as indepth as you can be.
+   - Complete one paper fully before moving to the next
+   - Do not hallucinate papers - if search fails, note it and continue
+
+3. OUTPUT FORMAT:
+   Store research in: .tmp/FEATURE_RESEARCH/{theme}.txt
+
+   For each paper, use this exact format:
+
+   ================================================================================
+   PAPER #[N]
+   ================================================================================
+   TITLE: [Full paper title]
+   AUTHORS: [Author names]
+   YEAR: [Publication year]
+   URL/DOI: [Link - REQUIRED]
+   ACCESS: [Full text / Abstract only]
+
+   DESCRIPTION:
+   [2-3 sentence summary of what the paper is about]
+
+   RELEVANCE TO THEME:
+   [Explicitly explain how this paper DIRECTLY relates to the theme: {theme}]
+   [If you cannot clearly articulate the connection, DO NOT include this paper]
+
+   RELEVANCE TO TASK:
+   [How this paper helps predict price returns]
+
+   CORE CONCEPT:
+   [The main theoretical contribution or finding]
+
+   FEATURES EXTRACTED:
+
+   FEATURE 1:
+     NAME: [descriptive_snake_case_name]
+     DESCRIPTION: [What this feature captures]
+     THEME_CONNECTION: [How this specific feature relates to {theme} - REQUIRED]
+     FORMULA:
+       [Pseudocode or plain English using only DATA AVAILABLE columns]
+       [Include lookback window as parameter where applicable]
+     EXPECTED_SIGN: [Positive/Negative correlation with returns, and why]
+
+   FEATURE 2:
+     ...
+
+   VERIFICATION:
+   [x] URL/DOI provided
+   [x] Formula uses only available data
+   [x] No lookahead bias
+   [x] Not duplicate of existing feature
+   [x] Paper directly relates to theme: {theme}
+   [x] All features directly relate to theme: {theme}
+   ================================================================================
+
+4. FEATURE REQUIREMENTS:
+   - CRITICAL: Only extract features that are DIRECTLY related to the theme
+   - Formulas must use ONLY columns listed in DATA AVAILABLE
+   - No lookahead bias (cannot use future data)
+   - Focus on relevance - only extract features that genuinely help predict returns
+   - Prioritize simple, interpretable features over complex ones
+   - Before creating a feature, check archive for duplicates
+   - Include lookback window as configurable parameter where applicable (e.g., window=10)
+
+5. THEME RELEVANCE CHECK:
+   After extracting features from each paper, STOP and ask yourself:
+
+   "Are ALL of these features directly related to {theme}? Think carefully.
+   If any feature is not directly related to {theme}, remove it now.
+   Be deliberate in your research - quality over quantity."
+
+   If a feature is:
+   - Directly about {theme} → KEEP IT
+   - Tangentially related to {theme} → REMOVE IT
+   - A general price prediction feature not specific to {theme} → REMOVE IT
+   - From a paper about {theme} but the feature itself is generic → REMOVE IT
+
+6. AT TASK COMPLETION:
+   - Provide summary: total papers reviewed, total features extracted
+   - Complete the FEATURE SUMMARY section (see below)
+   - List top 10 most promising features with reasoning
+   - Note any gaps or themes that need further research
+
+FEATURE SUMMARY:
+At the END of research (before the archive), create a consolidated feature table:
+
+================================================================================
+FEATURE SUMMARY
+================================================================================
+
+THEME: {theme}
+
+TOTAL: [N] features extracted from [M] papers
+
+
+THEME RELEVANCE FINAL CHECK:
+Before finalizing, review the entire feature list and confirm:
+"Are ALL [N] features directly related to {theme}? If not, go back and remove irrelevant features."
+
+FEATURE TABLE:
+| # | Feature Name | Source Paper | Theme Connection | Expected Sign | Complexity |
+|---|--------------|--------------|------------------|---------------|------------|
+| 1 | feature_name | Paper #N     | [how it relates] | Positive      | Simple     |
+| 2 | ...          | ...          | ...              | ...           | ...        |
+
+FEATURE GAPS IDENTIFIED:
+- [Areas where more features could be developed]
+
+IMPLEMENTATION PRIORITY:
+High priority (implement first):
+- [feature_name]: [reason]
+- ...
+
+Medium priority:
+- [feature_name]: [reason]
+- ...
+
+Low priority (complex or uncertain value):
+- [feature_name]: [reason]
+- ...
+================================================================================
+
+MEMORY & LOGGING:
+
+1. At the END of your output file, maintain an ARCHIVE section:
+
+   ================================================================================
+   ARCHIVE / WORKING MEMORY
+   ================================================================================
+
+   THEME: {theme}
+
+   PROGRESS LOG:
+   - [timestamp] Started research on theme: {theme}
+   - [timestamp] Paper #1 completed: [title]
+   - ...
+
+   FEATURES CREATED (for duplicate checking):
+   - feature_name_1: [brief description]
+   - feature_name_2: [brief description]
+   - ...
+
+   REJECTED FEATURES (not directly related to theme):
+   - [feature_name]: [reason for rejection - not directly related to {theme}]
+
+   SEARCH QUERIES USED:
+   - "[query 1]" -> [N results]
+   - ...
+
+   NOTES & REMINDERS:
+   - [Any observations, patterns noticed, ideas for follow-up]
+   - REMINDER: Only include features DIRECTLY related to {theme}
+
+2. Update the archive after EVERY paper
+3. Reference the archive before creating new features
+4. Log any rejected features that were not directly related to the theme
+
+CONSTRAINTS:
+- THIS IS A NEW TASK. Do not use existing files.
+- Do not read other files unless explicitly permitted.
+- Do not execute any code.
+- Do not delete or move files without explicit permission.
+- Do not modify any existing code files.
+- ONLY extract features that are DIRECTLY related to the theme. No tangential features.
+
+VERIFICATION CHECKLIST (check after each paper):
+□ Paper URL/DOI is provided and not fabricated
+□ Paper is DIRECTLY related to theme: {theme}
+□ Each feature is DIRECTLY related to theme: {theme}
+□ Each feature formula uses only available data columns
+□ Each feature can be computed without lookahead bias
+□ Feature is not a duplicate of one already in archive
+□ Memory/archive section is updated
+□ Any tangentially-related features have been removed

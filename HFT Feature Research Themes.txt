@@ -1,0 +1,73 @@
+HFT Feature Research Themes
+Here are comprehensive themes for predictive feature research across your target horizons:
+1. Order Book Microstructure
+Bid-ask spread dynamics (level, changes, volatility)
+Book imbalance (volume-weighted, depth-weighted)
+Order book slope/shape (liquidity distribution across levels) ok
+Queue position and priority
+Book resilience (recovery speed after trades)
+2. Trade Flow & Aggression
+Trade imbalance (buy vs sell initiated)
+Trade arrival intensity (Hawkes process modeling)
+Aggressive order ratio (market orders vs passive)
+Large trade detection and clustering
+Trade size distribution moments
+3. Price Dynamics
+Microprice and mid-price divergence
+Return autocorrelation at various lags ok
+Realized volatility (tick, second, minute scales)
+Price momentum/reversal signals ok
+Jump detection and intensity
+4. Liquidity Metrics
+Depth at best vs deeper levels
+Liquidity replenishment rate
+Cancellation rate and fleeting orders
+Effective spread vs quoted spread
+Kyle's lambda (price impact coefficient)
+5. Cross-Asset Signals
+Lead-lag relationships (futures vs spot, ETF vs components)
+Correlation regime detection
+Index arbitrage pressure
+Sector momentum spillover
+Currency/rates co-movement
+6. Informed Trading Detection
+VPIN (Volume-Synchronized Probability of Informed Trading)
+Order flow toxicity
+Unusual volume/volatility ratio
+Hidden order detection
+Smart money flow indicators
+7. Market Maker Behavior
+Quote update frequency
+Inventory management signals
+Spread widening patterns (stress detection)
+Two-sided vs one-sided quoting
+Market maker positioning inference
+8. Time-of-Day & Seasonality
+Intraday volume curves
+Opening/closing auction dynamics
+Lunch hour effects
+Pre/post news announcement windows
+Day-of-week patterns
+9. Venue & Fragmentation
+Lit vs dark venue flow
+NBBO stability
+Cross-venue latency arbitrage pressure
+SIP vs direct feed divergence
+Internalization rate
+10. Machine Learning Derived
+Autoencoder latent representations of book state
+Attention-weighted order flow
+Temporal pattern clustering
+Regime classification features
+Feature interaction discovery
+Horizon Mapping
+Theme	Best Horizons
+Order Book Microstructure	1s, 5s, 10s
+Trade Flow & Aggression	1s, 5s, 10s, 30s
+Price Dynamics	10s, 30s, 60s
+Liquidity Metrics	5s, 10s, 30s
+Cross-Asset Signals	30s, 60s, 300s, 600s
+Informed Trading	60s, 300s, 600s
+Market Maker Behavior	1s, 5s, 10s
+Time-of-Day	300s, 600s
+Want me to expand on any specific theme with concrete feature definitions and calculation methodologies?

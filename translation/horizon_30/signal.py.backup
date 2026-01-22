@@ -1,0 +1,249 @@
+"""
+Signal Pipeline for Horizon 30 (30-second prediction)
+======================================================
+
+Features for this horizon (ranked by importance):
+    1. orderbook_volume_skew_top1
+    2. lob_slope_regression_3lvl_5s
+    3. imbalance_acceleration_60s        # NEW - second derivative of skew
+    4. normalized_changed_in_ob_skew
+    5. change_in_ob_skew_deep_600s
+    6. change_in_ob_skew_deep_5s
+    7. trades_vol_normalised_volume_1
+    8. lagged_return_predictor_1s
+    9. sell_buy_imbalance_600s           # NEW - negated volume imbalance
+
+Total Features: 9
+Prediction Horizon: 30 seconds
+
+New features at this horizon:
+    - imbalance_acceleration_60s: Second derivative of orderbook skew
+      Measures if buying/selling pressure is ACCELERATING or DECELERATING
+    - sell_buy_imbalance_600s: Negated volume imbalance over 600s
+      Captures longer-term order flow direction
+"""
+
+import polars as pl
+from typing import Dict, Tuple
+import sys, os
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from common.operators import (
+    rolling_sum, rolling_mean, rolling_zscore, rolling_difference,
+    rolling_pct_change, rolling_rank, rolling_shift,
+    custom_subtract_matrix, custom_add_matrix, custom_divide_matrix,
+    custom_multiply_matrix, custom_add_scalar, custom_divide_scalar,
+    custom_multiply_scalar, custom_clip, custom_abs, custom_log,
+    custom_signed_log1p, custom_signed_power, EPSILON,
+)
+from common.aggregators import aggregate_all
+
+
+FEATURE_NAMES = [
+    "orderbook_volume_skew_top1",
+    "lob_slope_regression_3lvl_5s",
+    "imbalance_acceleration_60s",
+    "normalized_changed_in_ob_skew",
+    "change_in_ob_skew_deep_600s",
+    "change_in_ob_skew_deep_5s",
+    "trades_vol_normalised_volume_1",
+    "lagged_return_predictor_1s",
+    "sell_buy_imbalance_600s",
+]
+
+
+class FeatureComputer:
+    """Computes all features for Horizon 30."""
+
+    def __init__(self):
+        self.epsilon = EPSILON
+
+    def _to_feature_df(self, df: pl.DataFrame, col: str) -> pl.DataFrame:
+        return df.select([
+            pl.col("bucket_ts").alias("timestamp"),
+            pl.col("instrument"),
+            pl.col(col).alias("value"),
+        ])
+
+    def _compute_skew(self, data: pl.DataFrame) -> pl.DataFrame:
+        """Helper: compute (bid-ask)/(bid+ask)"""
+        bid = self._to_feature_df(data, "bid_01_qty")
+        ask = self._to_feature_df(data, "ask_01_qty")
+        numerator = custom_subtract_matrix(bid, ask)
+        denominator = custom_add_scalar(custom_add_matrix(bid, ask), self.epsilon)
+        return custom_divide_matrix(numerator, denominator)
+
+    def compute_orderbook_volume_skew_top1(self, data: pl.DataFrame) -> pl.DataFrame:
+        return self._compute_skew(data)
+
+    def compute_normalized_changed_in_ob_skew(self, data: pl.DataFrame) -> pl.DataFrame:
+        skew = self._compute_skew(data)
+        change = rolling_difference(skew, lag=1)
+        scaled = custom_divide_scalar(change, 2.0)
+        zscore = rolling_zscore(scaled, window=10)
+        return custom_divide_scalar(zscore, 3.0)
+
+    def compute_lob_slope_regression_3lvl_5s(self, data: pl.DataFrame) -> pl.DataFrame:
+        bid_cum = self._to_feature_df(data, "bid_01_qty")
+        ask_cum = self._to_feature_df(data, "ask_01_qty")
+        for level in [2, 3]:
+            bid_cum = custom_add_matrix(bid_cum, self._to_feature_df(data, f"bid_{level:02d}_qty"))
+            ask_cum = custom_add_matrix(ask_cum, self._to_feature_df(data, f"ask_{level:02d}_qty"))
+        log_bid = custom_log(custom_add_scalar(bid_cum, 1.0))
+        log_ask = custom_log(custom_add_scalar(ask_cum, 1.0))
+        asymmetry = custom_subtract_matrix(log_bid, log_ask)
+        smoothed = rolling_mean(asymmetry, window=5)
+        zscore = rolling_zscore(smoothed, window=60)
+        return custom_divide_scalar(custom_clip(zscore, 3.0), 3.0)
+
+    def compute_imbalance_acceleration_60s(self, data: pl.DataFrame) -> pl.DataFrame:
+        """
+        Imbalance Acceleration (60s) - Second derivative of orderbook skew.
+
+        Formula:
+            skew = (bid - ask) / (bid + ask)
+            velocity = diff(skew, 60)
+            acceleration = diff(velocity, 60)
+            result = clip(zscore(acceleration, 60) / 3, 1)
+
+        Interpretation:
+            Positive: Buying pressure is INCREASING (conviction building)
+            Negative: Selling pressure is INCREASING (or buying exhausting)
+
+        This is the rate of change of the rate of change - captures
+        inflection points in order flow.
+        """
+        skew = self._compute_skew(data)
+
+        # First derivative: velocity (60s change in skew)
+        velocity = rolling_difference(skew, lag=60)
+
+        # Second derivative: acceleration (60s change in velocity)
+        acceleration = rolling_difference(velocity, lag=60)
+
+        # Normalize
+        zscore = rolling_zscore(acceleration, window=60)
+        scaled = custom_divide_scalar(zscore, 3.0)
+        return custom_clip(scaled, 1.0)
+
+    def compute_change_in_ob_skew_deep_5s(self, data: pl.DataFrame) -> pl.DataFrame:
+        bid_04 = self._to_feature_df(data, "bid_04_qty")
+        bid_05 = self._to_feature_df(data, "bid_05_qty")
+        ask_04 = self._to_feature_df(data, "ask_04_qty")
+        ask_05 = self._to_feature_df(data, "ask_05_qty")
+        deep_bid = custom_add_matrix(bid_04, bid_05)
+        deep_ask = custom_add_matrix(ask_04, ask_05)
+        deep_skew = custom_divide_matrix(
+            custom_subtract_matrix(deep_bid, deep_ask),
+            custom_add_scalar(custom_add_matrix(deep_bid, deep_ask), 1e-10)
+        )
+        change = rolling_difference(deep_skew, lag=5)
+        ranked = rolling_rank(change, window=100)
+        return custom_clip(custom_multiply_scalar(custom_subtract_scalar(ranked, 0.5), 2.0), 1.0)
+
+    def compute_change_in_ob_skew_deep_600s(self, data: pl.DataFrame) -> pl.DataFrame:
+        bid_04 = self._to_feature_df(data, "bid_04_qty")
+        bid_05 = self._to_feature_df(data, "bid_05_qty")
+        ask_04 = self._to_feature_df(data, "ask_04_qty")
+        ask_05 = self._to_feature_df(data, "ask_05_qty")
+        deep_bid = custom_add_matrix(bid_04, bid_05)
+        deep_ask = custom_add_matrix(ask_04, ask_05)
+        deep_skew = custom_divide_matrix(
+            custom_subtract_matrix(deep_bid, deep_ask),
+            custom_add_scalar(custom_add_matrix(deep_bid, deep_ask), 1e-10)
+        )
+        change = rolling_difference(deep_skew, lag=600)
+        ranked = rolling_rank(change, window=100)
+        return custom_clip(custom_multiply_scalar(custom_subtract_scalar(ranked, 0.5), 2.0), 1.0)
+
+    def compute_trades_vol_normalised_volume_1(self, data: pl.DataFrame) -> pl.DataFrame:
+        buy_vol = self._to_feature_df(data, "trades_buy_volume")
+        sell_vol = self._to_feature_df(data, "trades_sell_volume")
+        buy_vwap = self._to_feature_df(data, "trades_buy_vwap")
+        sell_vwap = self._to_feature_df(data, "trades_sell_vwap")
+        total_vol = self._to_feature_df(data, "trades_volume")
+        notional_buy = custom_multiply_matrix(buy_vol, buy_vwap)
+        notional_sell = custom_multiply_matrix(sell_vol, sell_vwap)
+        imbalance = custom_clip(custom_divide_matrix(
+            custom_subtract_matrix(notional_buy, notional_sell),
+            custom_add_scalar(custom_add_matrix(notional_buy, notional_sell), 1e-20)
+        ), 1.0)
+        vol_weight = custom_clip(custom_signed_power(custom_signed_log1p(total_vol), 1.5), 1.0)
+        return custom_multiply_matrix(imbalance, vol_weight)
+
+    def compute_lagged_return_predictor_1s(self, data: pl.DataFrame) -> pl.DataFrame:
+        mpp = self._to_feature_df(data, "mpp")
+        return_1s = rolling_pct_change(mpp, lag=1)
+        lagged = rolling_shift(return_1s, lag=1)
+        zscore = rolling_zscore(lagged, window=60)
+        return custom_clip(custom_divide_scalar(zscore, 3.0), 1.0)
+
+    def compute_sell_buy_imbalance_600s(self, data: pl.DataFrame) -> pl.DataFrame:
+        """
+        Sell-Buy Volume Imbalance (600s) - NEGATED.
+
+        Formula:
+            sell_sum = rolling_sum(sell_vol, 600)
+            buy_sum = rolling_sum(buy_vol, 600)
+            imbalance = (sell_sum - buy_sum) / (sell_sum + buy_sum)
+            result = clip(imbalance * 1.2, 1)
+
+        Note: This is NEGATED compared to standard buy-sell imbalance.
+        Positive values indicate net SELLING pressure over 10 minutes.
+
+        The 1.2 scaling factor amplifies the signal slightly before clipping.
+        """
+        buy_vol = self._to_feature_df(data, "trades_buy_volume")
+        sell_vol = self._to_feature_df(data, "trades_sell_volume")
+
+        # 600s rolling sums
+        buy_sum = rolling_sum(buy_vol, window=600)
+        sell_sum = rolling_sum(sell_vol, window=600)
+
+        # Imbalance: (sell - buy) / (sell + buy) [negated]
+        diff = custom_subtract_matrix(sell_sum, buy_sum)
+        total = custom_add_scalar(custom_add_matrix(buy_sum, sell_sum), 1e-10)
+        imbalance = custom_divide_matrix(diff, total)
+
+        # Scale by 1.2 and clip
+        scaled = custom_multiply_scalar(imbalance, 1.2)
+        return custom_clip(scaled, 1.0)
+
+
+class SignalPipeline:
+    def __init__(self):
+        self.feature_computer = FeatureComputer()
+        self.horizon = 30
+        self.feature_names = FEATURE_NAMES
+
+    def aggregate_data(self, orderbook_df, trades_df, mark_price_df, window="1s"):
+        return aggregate_all(orderbook_df, trades_df, mark_price_df, window, num_levels=5)
+
+    def compute_features(self, aggregated_data: pl.DataFrame) -> Dict[str, pl.DataFrame]:
+        fc = self.feature_computer
+        return {
+            "orderbook_volume_skew_top1": fc.compute_orderbook_volume_skew_top1(aggregated_data),
+            "lob_slope_regression_3lvl_5s": fc.compute_lob_slope_regression_3lvl_5s(aggregated_data),
+            "imbalance_acceleration_60s": fc.compute_imbalance_acceleration_60s(aggregated_data),
+            "normalized_changed_in_ob_skew": fc.compute_normalized_changed_in_ob_skew(aggregated_data),
+            "change_in_ob_skew_deep_600s": fc.compute_change_in_ob_skew_deep_600s(aggregated_data),
+            "change_in_ob_skew_deep_5s": fc.compute_change_in_ob_skew_deep_5s(aggregated_data),
+            "trades_vol_normalised_volume_1": fc.compute_trades_vol_normalised_volume_1(aggregated_data),
+            "lagged_return_predictor_1s": fc.compute_lagged_return_predictor_1s(aggregated_data),
+            "sell_buy_imbalance_600s": fc.compute_sell_buy_imbalance_600s(aggregated_data),
+        }
+
+    def build_feature_matrix(self, features: Dict[str, pl.DataFrame]) -> pl.DataFrame:
+        result = features[self.feature_names[0]].rename({"value": self.feature_names[0]})
+        for name in self.feature_names[1:]:
+            result = result.join(features[name].rename({"value": name}), on=["timestamp", "instrument"], how="left")
+        return result.sort(["timestamp", "instrument"])
+
+    def run(self, orderbook_df, trades_df, mark_price_df) -> Tuple[pl.DataFrame, None]:
+        aggregated = self.aggregate_data(orderbook_df, trades_df, mark_price_df)
+        features = self.compute_features(aggregated)
+        return self.build_feature_matrix(features), None
+
+
+__all__ = ["FeatureComputer", "SignalPipeline", "FEATURE_NAMES"]

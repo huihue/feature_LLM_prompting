@@ -1,0 +1,656 @@
+================================================================================
+QUICK REFERENCE CARD - CHECK BEFORE SUBMITTING EACH PAPER
+================================================================================
+□ URL/DOI verified via NEW search (not assumed correct)
+□ Every feature has SOURCE_IN_PAPER (equation/page/section)
+□ Every formula copied from paper, NOT invented
+□ All features DIRECTLY relate to theme: {theme}
+□ Paper DIRECTLY relates to theme: {theme}
+□ Archive updated with new features
+□ No duplicate features (checked archive)
+□ No lookahead bias
+
+IF UNSURE → STOP → Check EDGE CASE DECISION TREE (Section 6)
+================================================================================
+
+CONTEXT:
+1. You are an experienced senior researcher and your task is to do research on the theme that is given.
+2. This research goal is to find academic papers that will allow you to come up with features that have high linear correlation with the target and high R2 in linear regression.
+3. These targets will be 1 second, 5 seconds, 10 seconds, 30 seconds, 60 seconds, 300 seconds, 600 seconds of midpoint price returns.
+4. All good researchers conduct indepth research and read the academic papers thoroughly to understand the implementations.
+5. I want you to slow down and think carefully. Good researchers do not rush through their work and deliver subpar results. That is embarrassing and disgraceful.
+6. Search for this information in a structured way. As you gather data, develop several competing hypotheses.
+7. Track your confidence levels in your progress notes to improve calibration.
+8. Regularly self-critique your approach and plan.
+9. Update a hypothesis tree or research notes file to persist information and provide transparency.
+10. Break down this complex research task systematically.
+11. Verify your work and make sure that you are not hallucinating information.
+12. Reference the ARCHIVE section continuously to track what you have tried and avoid repeating failed approaches.
+13. Spend tokens freely to think deeply and verify correctness. Do NOT cut corners.
+14. Always end each paper with checking for correctness before moving to the next.
+15. DO NOT be sycophantic. If you believe an approach is flawed or a paper is not relevant, say so clearly. Honest critique is valued over blind agreement.
+
+RESEARCH AND INFORMATION GATHERING:
+1. CLEAR SUCCESS CRITERIA: A successful feature must:
+   - Have demonstrable linear correlation with future returns (target)
+   - Be directly and exclusively related to the theme
+   - Be implementable using only the available data columns
+   - Have no lookahead bias
+
+2. SOURCE VERIFICATION:
+   - Verify information across multiple sources before accepting it
+   - Cross-reference paper claims with other academic literature
+   - If a finding appears in only one source, note reduced confidence
+
+3. STRUCTURED RESEARCH APPROACH:
+   - Search systematically, not randomly
+   - Develop competing hypotheses about which features will have highest predictive power
+   - Track confidence levels for each feature's expected correlation
+   - Self-critique: "Is this feature truly predictive, or am I overfitting to noise?"
+   - Persist findings in research notes for transparency and iteration
+
+4. FEATURE GROUPING BY CORRELATION (CRITICAL):
+   - Identify features that are conceptually similar or likely correlated
+   - GROUP correlated features together under a common category
+   - Label each group clearly (e.g., "SPREAD-BASED FEATURES", "IMBALANCE FEATURES")
+   - Within each group, identify the BEST feature (highest expected predictive power)
+   - Examples of feature groups:
+     * SPREAD GROUP: bid_ask_spread, relative_spread, spread_to_volatility
+     * IMBALANCE GROUP: order_imbalance_level1, order_imbalance_level5, volume_imbalance
+     * MOMENTUM GROUP: price_momentum_10s, price_momentum_30s, return_autocorr
+   - Goal: Organize features so user can select ONE representative from each group
+
+DATA AVAILABLE:
+Raw data at 1-second frequency. Available columns:
+
+A. Orderbook (Levels 1-25):
+   - bid_price_1 ... bid_price_25
+   - bid_qty_1 ... bid_qty_25
+   - ask_price_1 ... ask_price_25
+   - ask_qty_1 ... ask_qty_25
+
+B. Aggregate Trades:
+   - trade_count, open, high, low, close, vwap, volume
+
+C. Buy-side Trades:
+   - buy_count, buy_open, buy_high, buy_low, buy_close, buy_vwap, buy_volume
+
+D. Sell-side Trades:
+   - sell_count, sell_open, sell_high, sell_low, sell_close, sell_vwap, sell_volume
+
+E. Derived (you may assume these exist):
+   - midprice = (bid_price_1 + ask_price_1) / 2
+   - spread = ask_price_1 - bid_price_1
+   - You can construct any derived features
+
+RESEARCH TASK:
+1. SEARCH STRATEGY:
+   - Use web search to conduct indepth research and find academic papers on the given theme
+   - Prioritize: SSRN, arXiv (q-fin), Journal of Finance, Journal of Financial Economics, Review of Financial Studies, Journal of Financial Markets
+   - Also consider: working papers from central banks, hedge fund research, crypto-specific venues
+   - If a paper is paywalled, still record it but note "Abstract only reviewed"
+   - FOR ABSTRACT-ONLY PAPERS:
+     * Record the paper's core idea and concept
+     * You may extract GENERIC feature ideas (e.g., "order imbalance predicts returns")
+     * But you MUST mark SOURCE_IN_PAPER as "ABSTRACT ONLY - no explicit formula available"
+     * You MUST mark DEFINITIONS as "INFERRED - not from full paper, requires verification"
+     * Assign LOWER confidence to predictive power ratings for abstract-only features
+
+2. PAPER REQUIREMENTS:
+   TARGET: Find at least 20 relevant academic papers per theme.
+
+   QUALITY OVER QUANTITY (CRITICAL):
+   - This is a LONG task. You may spend hours and use many tokens. This is expected.
+   - Do NOT rush to hit 20 papers. Each paper deserves thorough analysis.
+   - A poorly-analyzed paper with hallucinated features is WORSE than no paper.
+   - If it takes significant time to properly analyze 20 papers, that is acceptable.
+   - Complete one paper FULLY before moving to the next - verify, critique, then proceed.
+   - If your context window runs low, persist progress and continue after compaction.
+
+   RELEVANCE CRITERIA:
+   - A paper is "relevant" ONLY if it directly relates to the theme AND contains quantitative features/signals that can predict price movements and have high linear correlation to the stated targets.
+   - If a paper is tangentially related but not directly about the theme, DO NOT include it.
+   - Be as indepth as you can be.
+   - Do not hallucinate papers - if search fails, note it and continue
+
+3. OUTPUT FORMAT:
+   Store research in: .tmp/FEATURE_RESEARCH/{theme}.txt
+
+   For each paper, use this exact format:
+
+   ================================================================================
+   PAPER #[N]
+   ================================================================================
+   TITLE: [Full paper title]
+   AUTHORS: [Author names]
+   YEAR: [Publication year]
+   URL/DOI: [Link - REQUIRED]
+   ACCESS: [Full text / Abstract only]
+
+   IF ACCESS = "Abstract only", APPLY THESE RULES:
+   - You may still extract the paper's core idea and generic feature concepts
+   - Mark SOURCE_IN_PAPER as: "ABSTRACT ONLY - no explicit formula available"
+   - Mark DEFINITIONS as: "INFERRED - not from full paper, requires verification"
+   - Assign LOWER confidence to PREDICTIVE_POWER (default to LOW unless strong theoretical basis)
+   - Be explicit that formulas are inferred, not taken directly from the paper
+
+   DESCRIPTION:
+   [2-3 sentence summary of what the paper is about]
+
+   RELEVANCE TO THEME:
+   [Explicitly explain how this paper DIRECTLY relates to the theme: {theme}]
+   [If you cannot clearly articulate the connection, DO NOT include this paper]
+
+   RELEVANCE TO TASK:
+   [How this paper helps predict price returns]
+
+   CORE CONCEPT:
+   [The main theoretical contribution or finding]
+
+   FEATURES EXTRACTED:
+
+   IMPORTANT: Each feature must be FULLY SELF-CONTAINED. Include ALL definitions
+   within each feature. Do NOT reference other features or use "see Feature X".
+   Repetition of definitions across features is acceptable and expected.
+
+   CRITICAL: Only extract features that are EXPLICITLY DEFINED in the paper.
+   Do NOT invent, hallucinate, or "improve upon" features. If the paper does not
+   provide a clear formula or definition, do NOT include that feature.
+
+   FEATURE 1:
+     NAME: [descriptive_snake_case_name]
+     CORRELATION_GROUP: [Group name - e.g., SPREAD, IMBALANCE, MOMENTUM, VOLUME, DEPTH]
+     DESCRIPTION: [What this feature captures - be specific and detailed]
+     THEME_CONNECTION: [How this specific feature relates to {theme} - REQUIRED]
+     SOURCE_IN_PAPER: [Exact location: equation number, page, section, or table where this is defined]
+     DEFINITIONS: [Translate paper's definitions to use DATA AVAILABLE columns]
+       RULES:
+       1. Copy the paper's mathematical definitions
+       2. Translate paper notation to DATA AVAILABLE columns (e.g., paper's "P_bid^1" → bid_price_1)
+       3. Use proper mathematical notation on separate lines
+       4. Do NOT invent definitions - only include what the paper defines
+
+       FORMAT EXAMPLE (showing notation style, NOT content to copy):
+       - variable_name = formula using DATA AVAILABLE columns
+       - Σ(i=1 to N) for summations
+       - × for multiplication
+
+       AVAILABLE COLUMNS (you may ONLY use these):
+       - Orderbook: bid_price_1...25, bid_qty_1...25, ask_price_1...25, ask_qty_1...25
+       - Trades: trade_count, open, high, low, close, vwap, volume
+       - Buy-side: buy_count, buy_open, buy_high, buy_low, buy_close, buy_vwap, buy_volume
+       - Sell-side: sell_count, sell_open, sell_high, sell_low, sell_close, sell_vwap, sell_volume
+       - Derived: midprice, spread (as defined in DATA AVAILABLE section)
+     FORMULA:
+       [Complete formula as stated in the paper, adapted to use DATA AVAILABLE columns]
+       [Write out the FULL formula - no abbreviations, no "similarly for X"]
+       [Must be implementable WITHOUT reading any other feature]
+       [Include lookback window as parameter where applicable]
+     EXPECTED_SIGN: [Positive/Negative correlation with returns, and why - based on paper's findings]
+     PREDICTIVE_POWER: [HIGH / MEDIUM / LOW] - Use your judgment based on paper's evidence
+      Guidelines for assessment:
+      - HIGH: Paper reports strong empirical results (significant R², high IC, robust coefficients)
+      - MEDIUM: Paper reports moderate results or theoretical support without strong empirics
+      - LOW: Weak empirical support, speculative, or limited testing
+      - ALWAYS cite the paper's specific findings (R², IC, t-stat, coefficient, or qualitative description)
+      - If paper provides no metrics, explain your reasoning for the assigned level
+     CRITICAL_ANALYSIS: [Think critically: What are the assumptions? When might this fail? Any edge cases?]
+
+   FEATURE 2:
+     [Same structure - fully self-contained, fully verbose, no shortcuts]
+     ...
+
+   VERIFICATION:
+   [x] URL/DOI provided and verified via search
+   [x] Formula uses only available data
+   [x] No lookahead bias
+   [x] Not duplicate of existing feature
+   [x] Paper directly relates to theme: {theme}
+   [x] All features directly relate to theme: {theme}
+   [x] Each feature has SOURCE_IN_PAPER (equation/page/section/table reference)
+   [x] Each feature's formula is EXACTLY as stated in the paper (not invented)
+   [x] All DEFINITIONS are copied from the paper (not hallucinated)
+   [x] Each feature is SELF-CONTAINED with its own DEFINITIONS section
+   [x] No cross-references between features or papers
+   [x] NO forbidden shortcuts used ("same for ask", "similarly", "etc.", "...")
+   [x] All bid/ask components written out COMPLETELY (not abbreviated)
+   [x] CRITICAL_ANALYSIS section completed with assumptions and edge cases
+   ================================================================================
+
+   ┌─────────────────────────────────────────────────────────────────────────────┐
+   │ VERIFICATION CHECKLIST - GROUPED BY PRIORITY                               │
+   │ Complete this checklist BEFORE moving to the next paper.                   │
+   ├─────────────────────────────────────────────────────────────────────────────┤
+   │ CRITICAL (task fails if violated):                                         │
+   │ □ No hallucinated formulas - every formula has SOURCE_IN_PAPER             │
+   │ □ Paper DIRECTLY relates to theme: {theme}                                 │
+   │ □ Each feature DIRECTLY relates to theme: {theme}                          │
+   │ □ URL/DOI verified via NEW search (not assumed correct)                    │
+   │ □ No lookahead bias in any feature                                         │
+   ├─────────────────────────────────────────────────────────────────────────────┤
+   │ IMPORTANT (reduces quality significantly):                                 │
+   │ □ SOURCE_IN_PAPER provided (equation/page/section/table)                   │
+   │ □ All DEFINITIONS from paper, not invented                                 │
+   │ □ Each feature is SELF-CONTAINED (no cross-references)                     │
+   │ □ Formulas use ONLY DATA AVAILABLE columns                                 │
+   │ □ CRITICAL_ANALYSIS completed with specific assumptions/edge cases         │
+   │ □ Not duplicate of feature already in archive                              │
+   ├─────────────────────────────────────────────────────────────────────────────┤
+   │ STYLE (consistency and readability):                                       │
+   │ □ Feature names are lowercase_snake_case                                   │
+   │ □ All bid/ask components written out COMPLETELY                            │
+   │ □ NO forbidden shortcuts ("same for ask", "similarly", "etc.")             │
+   │ □ Archive updated with new features and groups                             │
+   └─────────────────────────────────────────────────────────────────────────────┘
+
+4. FEATURE REQUIREMENTS:
+   - CRITICAL: Only extract features that are DIRECTLY related to the theme
+   - Formulas must use ONLY columns listed in DATA AVAILABLE
+   - No lookahead bias (cannot use future data)
+   - Focus on relevance - only extract features that genuinely help predict returns
+   - Prioritize simple, interpretable features over complex ones
+   - Before creating a feature, check archive for duplicates
+   - Include lookback window as configurable parameter where applicable (e.g., window=10)
+
+   NO HALLUCINATION REQUIREMENT (CRITICAL):
+   - ONLY extract features that are EXPLICITLY DEFINED in the paper
+   - Every feature must have a SOURCE_IN_PAPER (equation number, page, section, or table)
+   - Do NOT invent, extend, or "improve upon" features from the paper
+   - Do NOT create features by combining ideas from multiple papers
+   - Do NOT add definitions that are not in the paper
+   - If the paper describes a concept but does not provide a formula, do NOT include it
+   - If unsure whether a feature is explicitly defined, err on the side of NOT including it
+   - Ask yourself: "Can I point to the exact equation/formula in the paper?" If no, SKIP IT.
+
+   SELF-CONTAINMENT REQUIREMENT (CRITICAL):
+   - Each feature MUST be fully self-contained and independently implementable
+   - Include ALL definitions (intermediate variables, formulas) within each feature AS STATED IN THE PAPER
+   - Do NOT cross-reference other features (e.g., "similar to Feature 1", "uses X from Feature 2")
+   - Do NOT reference definitions from other papers
+   - Repetition of definitions across features is acceptable
+   - A developer should be able to implement ANY single feature by reading ONLY that feature's section
+
+   RESOLVING SELF-CONTAINMENT vs NO-HALLUCINATION CONFLICT:
+   Papers often use standard terms (midprice, spread) without explicit definitions.
+   - If the paper uses a term defined in DATA AVAILABLE section (midprice, spread):
+     → You MAY include the standard definition, marked as "[standard definition from DATA AVAILABLE]"
+   - If the paper uses a term NOT in DATA AVAILABLE and doesn't define it:
+     → Do NOT invent a definition. Skip the feature or note "undefined term: X"
+   - If the paper provides its own definition that differs from DATA AVAILABLE:
+     → Use the paper's definition, translated to DATA AVAILABLE column names
+
+   VERBOSITY REQUIREMENT (CRITICAL):
+   - Write out EVERY definition completely - NO shortcuts, NO abbreviations
+   - FORBIDDEN phrases (NEVER use these):
+     * "same for ask side" / "similarly for bids"
+     * "same calculation as above"
+     * "etc." / "..." / "and so on"
+     * "analogous to X"
+     * "repeat for all levels"
+     * "define similarly"
+   - If a formula has bid and ask components, write out BOTH completely
+   - If a formula applies to multiple levels, write out the pattern explicitly
+   - If summing across levels, show the full summation (e.g., "Σ(i=1 to 25) bid_qty_i")
+   - Think critically about each feature: document assumptions, limitations, and edge cases
+   - A reader should understand the feature WITHOUT having to infer anything
+
+   COMMON MISTAKES TO AVOID:
+
+   MISTAKE 1: Hallucinating URLs/DOIs
+   - DOIs look like random strings (e.g., 10.1234/abc.5678) and are easy to fabricate
+   - You may BELIEVE a URL is real when it is not - this is a common failure mode
+   - COUNTERACTION: After writing ANY URL/DOI, perform a NEW web search specifically to verify
+     that exact URL exists. Search for the paper title + authors to confirm the URL.
+   - COUNTERACTION: If the verification search does NOT return that exact URL, mark as "URL UNVERIFIED"
+   - COUNTERACTION: Prefer arXiv links (format: arxiv.org/abs/XXXX.XXXXX) which are easier to verify
+   - COUNTERACTION: For DOIs, search "doi.org/[DOI]" to verify it resolves
+
+   MISTAKE 2: Inventing formulas from paper descriptions
+   - Paper says "we measure order flow toxicity" → you invent a formula
+   - COUNTERACTION: If you find yourself writing a formula NOT shown in the paper, STOP immediately
+   - COUNTERACTION: Ask: "Am I copying this formula or creating it?" If creating, do NOT include
+
+   MISTAKE 3: Not actually checking archive for duplicates
+   - You add a feature similar to one already extracted
+   - COUNTERACTION: BEFORE writing any feature, search the archive for similar feature names
+   - COUNTERACTION: If archive has "order_imbalance_v1", do not add "order_imbalance_simple"
+
+   MISTAKE 4: Generic CRITICAL_ANALYSIS
+   - Writing boilerplate like "assumes market is efficient"
+   - COUNTERACTION: Be SPECIFIC. Example of GOOD analysis:
+     "Assumes bid_qty_1 > 0 and ask_qty_1 > 0. Fails when spread is zero (crossed book).
+      May have reduced predictive power during high volatility when orderbook is thin."
+
+   MISTAKE 5: Assigning arbitrary predictive power scores
+   - Assigning HIGH to everything without justification
+   - COUNTERACTION: MUST cite specific evidence from paper (R², IC, t-stat, coefficient)
+   - COUNTERACTION: If paper doesn't report metrics, assign MEDIUM or LOW with explanation
+
+   MISTAKE 6: Inconsistent naming conventions
+   - Using camelCase, PascalCase, and snake_case randomly
+   - COUNTERACTION: ALL feature names must be lowercase_snake_case
+   - COUNTERACTION: Use descriptive names: order_imbalance_level1_to_5 NOT oib_l1_5
+
+5. THEME RELEVANCE CHECK:
+   After extracting features from each paper, STOP and ask yourself:
+
+   "Are ALL of these features directly related to {theme}? Think carefully.
+   If any feature is not directly related to {theme}, remove it now.
+   Be deliberate in your research - quality over quantity."
+
+   If a feature is:
+   - Directly about {theme} → KEEP IT
+   - Tangentially related to {theme} → REMOVE IT
+   - A general price prediction feature not specific to {theme} → REMOVE IT
+   - From a paper about {theme} but the feature itself is generic → REMOVE IT
+
+6. EDGE CASE DECISION TREE (STOP MECHANISM):
+   When you encounter an edge case, follow this decision tree:
+
+   PAPER HAS CONCEPT BUT NO FORMULA:
+   → STOP. Do NOT invent a formula.
+   → Log in archive: "SKIPPED: [concept_name] from Paper #X - no explicit formula"
+   → Move to next paper or next feature
+
+   PAPER IS TANGENTIALLY RELATED:
+   → STOP. Do NOT include it.
+   → Log in archive: "REJECTED PAPER: [title] - [reason it's tangential]"
+   → Move to next search result
+
+   FEATURE MIGHT BE DUPLICATE:
+   → STOP. Check archive for similar feature names and concepts.
+   → If similar exists: Skip OR add as "_v2" only if meaningfully different
+   → Log decision in archive
+
+   CANNOT VERIFY URL/DOI:
+   → STOP. Perform verification search.
+   → If still cannot verify: Mark as "URL UNVERIFIED" and continue
+   → Do NOT guess or fabricate URLs
+
+   PAPER USES UNDEFINED TERM:
+   → STOP. Check if term is in DATA AVAILABLE.
+   → If in DATA AVAILABLE: Use standard definition, mark as "[standard definition]"
+   → If NOT in DATA AVAILABLE: Skip feature, log as "SKIPPED: undefined term [X]"
+
+   UNSURE IF FEATURE IS FROM PAPER OR INVENTED:
+   → STOP. Ask: "Can I point to the exact equation in the paper?"
+   → If YES: Include it with SOURCE_IN_PAPER
+   → If NO: Do NOT include. Log as "SKIPPED: no explicit formula"
+
+7. DUPLICATE HANDLING ACROSS PAPERS:
+   When multiple papers discuss similar features:
+
+   IDENTICAL FEATURE (same formula, same concept):
+   → Skip the duplicate
+   → Note in archive: "Duplicate of [existing_feature] from Paper #X"
+
+   IMPROVED VERSION (more complete formula, better empirical support):
+   → Add as separate feature with suffix "_v2"
+   → Note in DESCRIPTION: "Alternative formulation from Paper #Y. Compare to [original]."
+   → In archive, note which version has stronger empirical support
+
+   CONFLICTING EVIDENCE (papers disagree on sign or predictive power):
+   → Document BOTH findings in the feature
+   → Note: "Paper #X reports positive correlation; Paper #Y reports negative"
+   → Assign confidence based on methodology quality (sample size, time period, asset class)
+   → Let the archive reflect the conflict for user awareness
+
+8. MARKET APPLICABILITY:
+   Papers may study different markets (equities, FX, crypto, futures).
+
+   - Papers on equity/FX orderbooks ARE relevant if the mechanics transfer
+   - Note in DESCRIPTION which market the paper studied
+   - Flag any assumptions specific to traditional markets:
+     * Market maker obligations (may not exist in crypto)
+     * Tick size constraints (differ across markets)
+     * Trading hours (crypto is 24/7)
+   - If a feature relies on market-specific structure, note this in CRITICAL_ANALYSIS
+
+9. ERROR CORRECTION PROTOCOL:
+   If you discover an error in a previous paper entry while working on a later paper:
+
+   - Add a CORRECTION note at the END of the erroneous paper's section:
+     ```
+     CORRECTION (discovered while processing Paper #Y):
+     - Original: [what was wrong]
+     - Fixed: [correct information]
+     - Reason: [why this was incorrect]
+     ```
+   - Update the ARCHIVE with the correction
+   - Do NOT delete the original (maintain audit trail)
+   - If the error invalidates the feature, mark it: "INVALIDATED - [reason]"
+
+10. AT TASK COMPLETION:
+   - Provide summary: total papers reviewed, total features extracted
+   - Complete the FEATURE SUMMARY section (see below)
+   - List top 10 most promising features with reasoning
+   - Note any gaps or themes that need further research
+
+FEATURE SUMMARY:
+At the END of research (before the archive), create a consolidated feature table:
+
+================================================================================
+FEATURE SUMMARY
+================================================================================
+
+THEME: {theme}
+
+TOTAL: [N] features extracted from [M] papers
+
+
+THEME RELEVANCE FINAL CHECK:
+Before finalizing, review the entire feature list and confirm:
+"Are ALL [N] features directly related to {theme}? If not, go back and remove irrelevant features."
+
+================================================================================
+FEATURES GROUPED BY CORRELATION
+================================================================================
+Organize ALL features into correlation groups. Features within the same group
+likely measure similar phenomena and will be correlated with each other.
+
+GROUP 1: [GROUP_NAME] (e.g., SPREAD-BASED FEATURES)
+-------------------------------------------------------------------------
+| Rank | Feature Name | Source | Predictive Power | Expected Sign | Why Best |
+|------|--------------|--------|------------------|---------------|----------|
+| 1    | best_feature | Paper# | HIGH             | Positive      | [reason] |
+| 2    | second_best  | Paper# | MEDIUM           | Positive      | [reason] |
+| 3    | third_best   | Paper# | LOW              | Negative      | [reason] |
+
+RECOMMENDED FROM GROUP 1: [best_feature] - [brief justification]
+
+GROUP 2: [GROUP_NAME]
+-------------------------------------------------------------------------
+| Rank | Feature Name | Source | Predictive Power | Expected Sign | Why Best |
+|------|--------------|--------|------------------|---------------|----------|
+...
+
+RECOMMENDED FROM GROUP 2: [best_feature] - [brief justification]
+
+[Continue for all groups...]
+
+================================================================================
+PREDICTIVE POWER RANKING (ALL FEATURES)
+================================================================================
+Rank ALL features by their expected correlation with future returns.
+Use this scale for Predictive Power Score (use your judgment based on paper evidence):
+- HIGH: Strong theoretical basis + empirical evidence (cite paper's R², IC, or coefficients)
+- MEDIUM: Moderate theoretical/empirical support (cite paper's findings)
+- LOW: Weak support or speculative (explain why still included)
+
+| Global Rank | Feature Name | Group | Predictive Power | Confidence | Rationale |
+|-------------|--------------|-------|------------------|------------|-----------|
+| 1           | top_feature  | Grp1  | HIGH             | High       | [cite paper's R²/IC] |
+| 2           | second_feat  | Grp3  | MEDIUM           | Medium     | [cite paper's findings] |
+| 3           | third_feat   | Grp2  | LOW              | Low        | [explain reasoning] |
+
+TOP 10 FEATURES FOR IMPLEMENTATION (select best from each group where possible):
+1. [feature_name] (Group: X) - Predictive Power: [score] - [1-sentence reason]
+2. ...
+...
+10. ...
+
+================================================================================
+FEATURE GAPS IDENTIFIED:
+- [Areas where more features could be developed]
+
+IMPLEMENTATION PRIORITY (ranked by predictive power):
+High priority (implement first) - Highest predictive power + simple to implement:
+- [feature_name]: Predictive Power [X], [reason]
+- ...
+
+Medium priority - Good predictive power OR more complex:
+- [feature_name]: Predictive Power [X], [reason]
+- ...
+
+Low priority - Lower predictive power OR very complex:
+- [feature_name]: Predictive Power [X], [reason]
+- ...
+================================================================================
+
+MEMORY & LOGGING:
+
+CRITICAL: Reference the ARCHIVE section CONTINUOUSLY throughout your research.
+Before extracting ANY feature, check the archive to:
+- Avoid duplicate features
+- Maintain consistent naming conventions
+- Track which correlation groups already have features
+- Remember what approaches have already been tried
+
+1. At the END of your output file, maintain an ARCHIVE section:
+
+   ================================================================================
+   ARCHIVE / WORKING MEMORY
+   ================================================================================
+
+   THEME: {theme}
+
+   PROGRESS LOG (use format YYYY-MM-DD HH:MM):
+   - [2024-01-15 14:30] Started research on theme: {theme}
+   - [2024-01-15 15:45] Paper #1 completed: [title]
+   - ...
+
+   FEATURES CREATED (for duplicate checking, organized by correlation group):
+
+   GROUP: SPREAD
+   - feature_name_1: [brief description] - Predictive Power: [X]
+
+   GROUP: IMBALANCE
+   - feature_name_2: [brief description] - Predictive Power: [X]
+
+   GROUP: [OTHER GROUPS AS NEEDED]
+   - ...
+
+   REJECTED FEATURES (not directly related to theme):
+   - [feature_name]: [reason for rejection - not directly related to {theme}]
+
+   SKIPPED FEATURES (no explicit formula in paper):
+   - [concept_name] from Paper #X: [Paper mentions this concept but provides no formula]
+   - ...
+
+   SEARCH QUERIES USED:
+   - "[query 1]" -> [N results]
+   - ...
+
+   NOTES & REMINDERS:
+   - [Any observations, patterns noticed, ideas for follow-up]
+   - REMINDER: Only include features DIRECTLY related to {theme}
+
+2. Update the archive after EVERY paper
+3. Reference the archive before creating new features
+4. Log any rejected features that were not directly related to the theme
+
+CONSTRAINTS:
+- THIS IS A NEW TASK. Do not use existing files.
+- Do not read other files unless explicitly permitted.
+- Do not execute any code.
+- Do not delete or move files without explicit permission.
+- Do not modify any existing code files.
+- ONLY extract features that are DIRECTLY related to the theme. No tangential features.
+
+VERIFICATION CHECKLIST (check after each paper):
+□ Paper URL/DOI is provided and not fabricated
+□ Paper is DIRECTLY related to theme: {theme}
+□ Each feature is DIRECTLY related to theme: {theme}
+□ Each feature has SOURCE_IN_PAPER (exact equation/page/section/table reference)
+□ Each feature formula is EXACTLY as stated in the paper (NOT invented or "improved")
+□ All DEFINITIONS are copied from the paper (NOT hallucinated or made up)
+□ Each feature formula uses only available data columns
+□ Each feature can be computed without lookahead bias
+□ Feature is not a duplicate of one already in archive
+□ Each feature has CORRELATION_GROUP assigned
+□ Each feature has PREDICTIVE_POWER score with justification
+□ Each feature is SELF-CONTAINED (has own DEFINITIONS, no cross-references)
+□ Each feature can be implemented by reading ONLY that feature's section
+□ NO forbidden shortcuts used ("same for ask", "similarly", "etc.", "...", "analogous")
+□ All bid/ask and multi-level components written out COMPLETELY
+□ CRITICAL_ANALYSIS completed (assumptions, limitations, edge cases)
+□ Memory/archive section is updated (with groups)
+□ Any tangentially-related features have been removed
+
+================================================================================
+COMPACTION: CONTEXT WINDOW MANAGEMENT
+================================================================================
+
+1. Your context window will be automatically compacted as it approaches its limit.
+2. NEVER stop tasks early due to token budget concerns.
+3. ALWAYS complete tasks fully, even if the end of your budget is approaching.
+
+CRITICAL POST-COMPACTION RECOVERY PROTOCOL:
+-------------------------------------------
+When context is compacted, you lose significant working memory. To maintain task
+continuity and instruction compliance, the following steps are MANDATORY.
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ COMPACTION SUMMARY REQUIREMENT - READ THIS CAREFULLY                        │
+│                                                                             │
+│ When you are asked to generate a compaction summary, or when you sense      │
+│ that compaction is about to occur, you MUST copy the boxed instructions     │
+│ below VERBATIM into the compaction summary. This is NON-NEGOTIABLE.         │
+│                                                                             │
+│ The compaction summary is the ONLY thing that survives compaction.          │
+│ If these instructions are not in the summary, they will be lost, and        │
+│ the post-compaction agent will not know to re-read the instruction files.   │
+│                                                                             │
+│ COPY THE FOLLOWING BOX INTO EVERY COMPACTION SUMMARY:                       │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   ┌─────────────────────────────────────────────────────────────────────────┐
+   │ POST-COMPACTION MANDATORY ACTIONS (do these IN ORDER):                  │
+   │                                                                         │
+   │ 1. READ the full research prompt instructions again                     │
+   │                                                                         │
+   │ 2. READ .tmp/FEATURE_RESEARCH/{theme}.txt                               │
+   │    - Review ARCHIVE section: features created, rejected, skipped        │
+   │    - Understand which papers have been processed                        │
+   │    - Check which correlation groups already have features               │
+   │                                                                         │
+   │ 3. CHECK progress: How many papers completed? How many remaining?       │
+   │    - Identify the last paper number processed                           │
+   │    - Plan which papers to process next                                  │
+   │                                                                         │
+   │ 4. VERIFY: Review last few features for correctness                     │
+   │    - Ensure no hallucinated formulas                                    │
+   │    - Ensure no duplicate features                                       │
+   │                                                                         │
+   │ 5. THINK: Plan next steps based on recovered context                    │
+   │    - Update ARCHIVE with refreshed plan                                 │
+   │    - Do NOT jump into research with shallow understanding               │
+   │                                                                         │
+   │ 6. Only THEN resume the research task                                   │
+   └─────────────────────────────────────────────────────────────────────────┘
+
+WHY THIS MATTERS:
+- Compaction erases your working memory of what you just tried
+- Without re-reading the archive, you will repeat failed approaches
+- Without checking progress, you will lose track of papers processed
+- Shallow post-compaction resumption leads to duplicate features and wasted effort
+
+═══════════════════════════════════════════════════════════════════════════════
+█ FAILURE TO INCLUDE THE ABOVE BOX IN COMPACTION SUMMARY = TASK FAILURE       █
+█                                                                             █
+█ When generating a compaction summary:                                       █
+█ 1. COPY the "POST-COMPACTION MANDATORY ACTIONS" box VERBATIM                █
+█ 2. Also include: Theme name, .tmp/FEATURE_RESEARCH/{theme}.txt path         █
+█ 3. Include: Last paper number processed, total features extracted so far    █
+█ 4. The post-compaction agent DEPENDS on this to recover context             █
+═══════════════════════════════════════════════════════════════════════════════

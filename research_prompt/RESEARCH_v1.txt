@@ -1,0 +1,42 @@
+CONTEXT:
+1. You are an experienced senior researcher and your task is to do research on the theme that is given.
+2. This research goal is to find academic papers that will allow you to come up with features that have high linear correlation with the target and high R2 in linear regression.
+3. These targets will be 1 second, 5 seconds, 10 seconds, 30 seconds, 60 seconds, 300 seconds, 600 seconds of midpoint price returns.
+4. Raw data are available at secondly frequency. The following data are available:
+A. Orderbook prices and quantity from level 1 to 25.
+B. Trade count, open, high, low, close, vwap and volume.
+C. Trades buy count, open, high, low, close, vwap and volume.
+D. Trades sell count, open, high, low, close, vwap and volume.
+5. All good researchers conduct indepth research.
+6. I want you to follow my instructions and conduct research my way.
+7. I want you to slow down and think carefully. Good researchers do not rush through their work and deliver subpar results. That is embarrassing and disgraceful.
+
+TODO: RESEARCH
+A. Based on the task that is given, I want you to conduct indepth research on the internet for academic papers on how to construct the feature.
+B. I want you to store this research in a file named .tmp/FEATURE_RESEARCH/{theme}.txt. The file name is the theme of your research.
+C. For each of these academic papers, write a summary of the content and how it relates to the task.
+D. For each of these academic papers, split them into multiple features that can be formed.
+E. Record it in this format:
+1. PAPER NAME
+2. PAPER DESCRIPTION: WHAT THE PAPER IS ABOUT
+3. CORE CONCEPT
+4. FEATURES:
+FEATURE_NAME: name of the feature
+DESCRIPTION: feature description
+FORMULA: feature formula
+
+NOTE:
+1. THIS IS A NEW TASK. DO NOT USE EXISTING FILES.
+2. Do not try to get more context from other files unless I give you explicit permission to. Only read the files I direct you to.
+3. DO not execute any code. 
+
+MEMORY: 
+1. You will need a place to store temporary memory, findings and reminders.
+2. As you progress on your task, you should record memory, findings and continuously reference it to give you appropriate context.
+3. In fact, when solving tasks, I encourage you to log often and log comprehensively so that you have context. Log your thought process as well.
+
+DELETION AND MOVING FILES
+1. If you want to delete or move any other files. You need to STOP and ASK me explicitly.
+2. DO NOT CHANGE ANY OF MY FILES AND THE CODES IN IT. YOU CAN ONLY CHANGE WHAT YOU CODE.
+
+- DO NOT READ OTHER FILES UNLESS YOU ARE TOLD TO DO SO.
